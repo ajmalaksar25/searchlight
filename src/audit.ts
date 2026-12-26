@@ -107,6 +107,7 @@ export interface PageSignals {
   hreflang: { lang: string; href: string }[];
   imagesTotal: number;
   imagesMissingAlt: number;
+  imagesNoAlt: string[]; // src of each image with no alt attribute at all (alt="" marks it decorative)
   links: string[]; // ALL unique, fragment-stripped, absolute http(s) links (for the crawler's own boundary)
   internalLinks: string[]; // subset of links that are same-HOST as this page (auditor's notion of internal)
   externalLinkCount: number;
@@ -199,6 +200,11 @@ export function analyzeHtml(
   const imagesTotal = $("img").length;
   const imagesMissingAlt = $("img").filter((_, el) => !($(el).attr("alt") || "").trim()).length;
 
+  const imagesNoAlt = $("img:not([alt])")
+    .map((_, el) => $(el).attr("src") || $(el).attr("data-src") || "")
+    .get()
+    .map((src) => (src.startsWith("data:") ? `${src.slice(0, 40)}…` : src)); // an inline image would be pages of base64
+
   const host = safeHost(opts.url);
   const allLinks = new Set<string>();
   $("a[href]").each((_, el) => {
@@ -247,6 +253,7 @@ export function analyzeHtml(
     hreflang,
     imagesTotal,
     imagesMissingAlt,
+    imagesNoAlt: [...new Set(imagesNoAlt)],
     links: [...allLinks],
     internalLinks: internal,
     externalLinkCount,

@@ -5,6 +5,7 @@ import "../test-support/fake-google.cjs";
 
 const { crawlSite, loadCrawl, parseRobots } = await import("../dist/crawl.js");
 const { siteAudit, siteAuditRule } = await import("../dist/siteaudit.js");
+const { siteAuditReport } = await import("../dist/report.js");
 const { analyzeHtml } = await import("../dist/audit.js");
 const { extractLocs, robotsBlocks, robotsMatchLen } = await import("../dist/util/web.js");
 const { writeSiteJson } = await import("../dist/cache.js");
@@ -216,4 +217,52 @@ test("a rule with nothing to report says so, and an unknown rule lists the valid
   await crawlSite(url);
   assert.equal(siteAuditRule(url, "status:5xx").total, 0);
   assert.throws(() => siteAuditRule(url, "nope"), /status:4xx.*links:orphan/);
+});
+
+test("on-page rules come from the crawled pages and skip pages that are not indexable", async () => {
+  const page = (head, body = "<h1>h</h1>") => `<head>${head}</head><body>${body}</body>`;
+  const good = (t, d) => `<title>${t}</title><meta name="description" content="${d}">`;
+  const long = "A title that goes on and on until it is well past sixty characters long";
+  const paths = ["bare", "long", "d1", "d2", "noindex", "copy", "moved"];
+  const url = await site({
+    "/": page(good("Home", "home"), "<h1>h</h1>" + paths.map((p) => `<a href="/${p}">x</a>`).join("")),
+    "/bare": page("", '<img src="/a.png"><img src="/deco.png" alt=""><img src="/b.png" alt="B">'),
+    "/long": page(good(long, "long"), "<h1>a</h1><h1>b</h1>"),
+    "/d1": page(good("One", "same")),
+    "/d2": page(good("Two", "Same")),
+    "/noindex": page('<meta name="robots" content="noindex">', '<img src="/x.png">'),
+    "/copy": page('<link rel="canonical" href="/d1">', '<img src="/x.png">'),
+    "/moved": (_req, res) => res.writeHead(301, { location: "/d1" }).end(),
+  });
+  let requests = 0;
+  globalThis.fetch = (...args) => (requests++, realFetch(...args));
+  await crawlSite(url);
+  const crawled = requests;
+
+  const affected = (rule) => siteAuditRule(url, rule).pages.map((p) => p.url.slice(url.length)).sort();
+  assert.deepEqual(affected("title:missing"), ["bare"]);
+  assert.deepEqual(affected("title:long"), ["long"]);
+  assert.deepEqual(affected("meta:missing"), ["bare"]);
+  assert.deepEqual(affected("meta:duplicate"), ["d1", "d2"]);
+  assert.deepEqual(affected("h1:missing"), ["bare"]);
+  assert.deepEqual(affected("h1:multiple"), ["long"]);
+  assert.deepEqual(affected("img:alt"), ["bare"]);
+  assert.deepEqual(affected("dup:titles"), []);
+  assert.deepEqual(siteAuditRule(url, "img:alt").pages[0].images, ["/a.png"]);
+  assert.equal(siteAuditRule(url, "title:long").pages[0].title, long);
+  assert.equal(siteAuditRule(url, "meta:duplicate").pages[0].metaDescription.toLowerCase(), "same");
+  assert.match(siteAuditReport(url).markdown, /no meta description/);
+  assert.equal(requests, crawled, "auditing makes no requests");
+});
+
+test("a canonical that only names another host does not hide a page's problems", async () => {
+  const url = await site({ "/": '<link rel="canonical" href="https://elsewhere.test/">' });
+  await crawlSite(url);
+  assert.equal(siteAuditRule(url, "title:missing").total, 1);
+});
+
+test("a crawl saved before these rules existed is not reported as missing everything", () => {
+  const url = "https://old.test/";
+  writeSiteJson(url, "crawl.json", { [url]: { url, finalUrl: url, status: 200, contentType: "text/html", title: "Old", redirectChain: [], internalLinks: [], hreflang: [], schemaInvalid: 0 } });
+  assert.deepEqual(ids(siteAudit(url)).filter((id) => /^(meta|h1|img):/.test(id)), []);
 });

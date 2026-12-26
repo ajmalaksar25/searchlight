@@ -38,6 +38,10 @@ export interface CrawlRecord {
   contentType: string | null;
   xRobotsTag: string | null;
   title: string | null;
+  // Set on parsed pages only; absent in crawls saved by an older version.
+  metaDescription?: string | null;
+  h1Count?: number;
+  imagesNoAlt?: string[];
   canonical: string | null;
   metaRobots: string | null;
   noindex: boolean; // meta robots OR X-Robots-Tag
@@ -315,6 +319,9 @@ function analyze(
   if (!redirected && fr.status === 200 && fr.body) {
     const sig = analyzeHtml(fr.body, { url: fr.finalUrl, status: fr.status, xRobotsTag: fr.xRobotsTag });
     rec.title = sig.title;
+    rec.metaDescription = sig.metaDescription;
+    rec.h1Count = sig.h1Count;
+    rec.imagesNoAlt = sig.imagesNoAlt;
     rec.canonical = sig.canonical;
     rec.metaRobots = sig.metaRobots;
     rec.noindex = sig.noindex;

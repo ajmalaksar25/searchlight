@@ -5,7 +5,8 @@ import { normKey } from "./util/web.js";
 /**
  * Turns a crawl (crawl.json, produced by crawl_site) into a triaged, site-wide
  * technical-SEO report: status inventory, redirect chains/loops, indexability,
- * canonical health, and the internal-link graph with orphan detection. Findings
+ * canonical health, titles/descriptions/H1/alt text, and the internal-link graph
+ * with orphan detection. Findings
  * use the same shape as diagnose_site, ranked by severity then affected-page
  * count ("fix these first"). Pure-crawl signals only — cross-source (sitemap ×
  * GSC × crawl) reconciliation is diagnose_site's job, so the two don't
@@ -261,15 +262,50 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   const paramPages = paramPaths.flatMap(([, s]) => [...s].map((u) => cache[u]));
   add("info", "dup:url-params", paramPages, `${paramPaths.length} path${paramPaths.length > 1 ? "s have" : " has"} multiple URL-parameter variants`, "The same page crawled under different query strings can create near-duplicate URLs — wasting crawl budget and splitting signals.", "Canonicalize parameterized URLs to the clean version, or handle parameters consistently (consistent order, drop tracking params).", { urls: paramPaths.map(([p]) => p), detail: (r) => ({ path: new URL(r.url).pathname }) });
 
-  // --- duplicate titles ---
-  const byTitle = new Map<string, CrawlRecord[]>();
-  for (const r of html200) {
-    const t = (r.title || "").trim().toLowerCase();
-    if (!t) continue;
-    (byTitle.get(t) ?? byTitle.set(t, []).get(t)!).push(r);
-  }
-  const dupTitlePages = [...byTitle.values()].filter((a) => a.length >= 2).flat();
+  // --- on-page: only pages Google would index under this address ---
+  const htmlByKey = new Map(html200.map((r) => [normKey(r.url), r]));
+  const canonicalElsewhere = (r: CrawlRecord) => {
+    if (!r.canonical) return false;
+    try {
+      const canon = new URL(r.canonical, r.finalUrl);
+      const self = new URL(r.url);
+      if (normKey(canon.href) === normKey(self.href)) return false;
+      if (htmlByKey.has(normKey(canon.href))) return true; // the page it names is checked instead
+      // Only the host or protocol differs and that copy wasn't crawled: this one is the page to fix.
+      return normKey(self.origin + canon.pathname + canon.search) !== normKey(self.href);
+    } catch {
+      return false;
+    }
+  };
+  // one record per page: slash/case variants are reported by dup:url-variants
+  const onPage = [...new Map(html200.filter((r) => !r.noindex && !canonicalElsewhere(r)).map((r) => [normKey(r.url), r])).values()];
+  const sharing = (text: (r: CrawlRecord) => string | null | undefined) => {
+    const groups = new Map<string, CrawlRecord[]>();
+    for (const r of onPage) {
+      const t = (text(r) || "").trim().toLowerCase();
+      if (!t) continue;
+      (groups.get(t) ?? groups.set(t, []).get(t)!).push(r);
+    }
+    return [...groups.values()].filter((a) => a.length >= 2).flat(); // each group stays together
+  };
+  const n = (recs: CrawlRecord[], one: string, many: string) => `${recs.length} page${recs.length > 1 ? `s ${many}` : ` ${one}`}`;
+
+  const noTitle = onPage.filter((r) => !r.title);
+  add("warning", "title:missing", noTitle, n(noTitle, "has no <title>", "have no <title>"), "The title is the clickable headline in Google results — without it Google invents one.", "Add a unique, descriptive <title> (≈50–60 characters) to each page.");
+  const longTitle = onPage.filter((r) => (r.title?.length ?? 0) > 60);
+  add("info", "title:long", longTitle, n(longTitle, "has a title over 60 characters", "have a title over 60 characters"), "Titles over ~60 characters get cut off in search results.", "Tighten each title to ≈50–60 characters.", { detail: (r) => ({ title: r.title, length: r.title!.length }) });
+  const dupTitlePages = sharing((r) => r.title);
   add("info", "dup:titles", dupTitlePages, `${dupTitlePages.length} pages share a <title> with another page`, "Identical titles suggest near-duplicate or thin pages, and give Google no way to tell them apart in results.", "Give each page a unique, descriptive title reflecting its specific content.", { detail: (r) => ({ title: r.title }) });
+  const noMeta = onPage.filter((r) => r.metaDescription === null);
+  add("warning", "meta:missing", noMeta, n(noMeta, "has no meta description", "have no meta description"), "This is the summary text under your title in Google — without it Google picks a random snippet.", "Add a unique 1–2 sentence meta description (≈150–160 characters) to each page.");
+  const dupMeta = sharing((r) => r.metaDescription);
+  add("info", "meta:duplicate", dupMeta, `${dupMeta.length} pages share a meta description with another page`, "A repeated description tells searchers nothing about which page they are looking at, and Google tends to replace it.", "Write a separate description for each page.", { detail: (r) => ({ metaDescription: r.metaDescription }) });
+  const noH1 = onPage.filter((r) => r.h1Count === 0);
+  add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.");
+  const manyH1 = onPage.filter((r) => (r.h1Count ?? 0) > 1);
+  add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Multiple H1s can dilute the page's main topic signal.", "Keep one H1 per page, with H2/H3 for subsections.", { detail: (r) => ({ h1Count: r.h1Count }) });
+  const noAlt = onPage.filter((r) => r.imagesNoAlt?.length);
+  add("info", "img:alt", noAlt, n(noAlt, "has images without alt text", "have images without alt text"), "Alt text helps Google understand images and is needed for accessibility.", 'Describe each meaningful image in its alt attribute; use alt="" for decorative ones.', { detail: (r) => ({ images: r.imagesNoAlt }) });
 
   // --- orphans ---
   add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links point to them)`, "Pages nothing links to are hard for Google to discover and rank — they were only found here via the sitemap. Internal links pass authority and aid crawling.", "Add internal links to these pages from related, well-linked pages.");

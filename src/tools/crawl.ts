@@ -56,7 +56,8 @@ export const register: ToolModule = (server, ctx) => {
       description:
         "Turn the crawl (run crawl_site first) into a triaged, site-wide report: status inventory (4xx/5xx), " +
         "redirect chains/loops and 301-vs-302 guidance, noindex pages, canonical health (missing, host/protocol " +
-        "split, trailing-slash), and the internal-link graph with ORPHAN detection. Findings are ranked by " +
+        "split, trailing-slash), titles and meta descriptions (missing, duplicate, too long), H1 and image alt " +
+        "text, and the internal-link graph with ORPHAN detection. Findings are ranked by " +
         "severity then affected-page count ('fix these first'). Pass `rule` (a finding id) to get EVERY affected URL " +
         "of that one finding, with what to fix and the pages linking to it. Read-only and instant — reads the local " +
         "crawl cache.",
