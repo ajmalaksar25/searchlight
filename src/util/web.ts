@@ -4,9 +4,15 @@
  * crawler) so the sitemap/loc parsing lives in exactly one place.
  */
 
+/** A page that has not finished by now counts as a fetch error, so one stuck URL can't hang a run. */
+export const FETCH_TIMEOUT_MS = 30_000;
+
 /** GET a URL as text, throwing on a non-2xx status. Caller supplies the UA. */
 export async function fetchText(url: string, userAgent: string): Promise<string> {
-  const res = await fetch(url, { headers: { "User-Agent": userAgent } });
+  const res = await fetch(url, {
+    headers: { "User-Agent": userAgent },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
   return res.text();
 }
@@ -23,7 +29,7 @@ export function decodeEntities(s: string): string {
 /** Extract and entity-decode every <loc> URL from a sitemap or sitemap-index XML body. */
 export function extractLocs(xml: string): string[] {
   const out: string[] = [];
-  const re = /<loc>\s*([^<]+?)\s*<\/loc>/gi;
+  const re = /<loc>\s*(?:<!\[CDATA\[\s*)?([^<]+?)\s*(?:\]\]>\s*)?<\/loc>/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml))) out.push(decodeEntities(m[1]));
   return out;
@@ -31,31 +37,26 @@ export function extractLocs(xml: string): string[] {
 
 /**
  * Match a URL path against one robots.txt rule value, honoring `*` (any run) and
- * a trailing `$` (end anchor). Returns the rule's specificity (its length minus
- * wildcards) on a match, or -1 on no match. Rules are prefix-anchored unless they
+ * a trailing `$` (end anchor). Returns the rule's specificity (its length, as
+ * Google counts it) on a match, or -1 on no match. Rules are prefix-anchored unless they
  * start with `*`. This replaces the naive `startsWith` that treated `/*.pdf` as
  * `/` and blocked entire sites.
  */
 export function robotsMatchLen(path: string, rule: string): number {
   if (!rule) return -1;
   const anchored = rule.endsWith("$");
-  const core = anchored ? rule.slice(0, -1) : rule;
-  const parts = core.split("*");
+  const parts = (anchored ? rule.slice(0, -1) : rule).split("*");
   let idx = 0;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    if (part === "") continue; // leading/trailing/double * — matches any run
-    if (i === 0) {
-      if (!path.startsWith(part)) return -1; // no leading * => anchored at start
-      idx = part.length;
-    } else {
-      const f = path.indexOf(part, idx);
-      if (f < 0) return -1;
-      idx = f + part.length;
-    }
+    const atEnd = anchored && i === parts.length - 1;
+    // The first part is anchored at the start, a `$` part at the end, the rest match anywhere.
+    const at = i === 0 ? 0 : atEnd ? path.length - part.length : path.indexOf(part, idx);
+    if (at < idx || !path.startsWith(part, at)) return -1;
+    idx = at + part.length;
   }
   if (anchored && idx !== path.length) return -1;
-  return core.replace(/\*/g, "").length;
+  return rule.length;
 }
 
 /**

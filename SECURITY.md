@@ -206,8 +206,9 @@ limits.
 - **Politeness:** ~600 ms minimum spacing between batches (`crawl.ts:417`).
 - **Volume caps:** 150 pages per run (resumable) and a hard ceiling of 5000
   pages total per site (`crawl.ts:21-22,383,411`).
-- **Redirects:** manual-follow, max 8 hops, with loop detection
-  (`crawl.ts:24,214-254`).
+- **Redirects:** manual-follow, max 8 hops, with loop detection. A redirect to
+  another host (other than `www` <-> apex) is recorded but not requested.
+- **Timeout:** a page that has not finished after 30 seconds counts as an error.
 - **Same-site boundary:** enforced by `boundaryFor()` (`crawl.ts:91-117`) —
   URL-prefix properties stay on the same host and path prefix; `sc-domain:`
   properties allow the domain and its subdomains. Only `http:`/`https:` URLs are

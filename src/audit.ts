@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
+import { FETCH_TIMEOUT_MS } from "./util/web.js";
 
 /**
  * On-page audit: fetch a live URL and report fixable issues in the same
@@ -75,6 +76,11 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
   VideoObject: ["name", "thumbnailUrl"],
 };
 
+/** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow. */
+export function hasRobotsDirective(value: string, directive: "noindex" | "nofollow"): boolean {
+  return value.includes(directive) || /(^|,)\s*none\s*(,|$)/.test(value);
+}
+
 /** Parsed on-page signals shared by auditPage and the site crawler. */
 export interface PageSignals {
   title: string | null;
@@ -127,10 +133,14 @@ export function analyzeHtml(
   const title = ($("title").first().text() || "").trim() || null;
   const metaDescription = $('meta[name="description"]').attr("content")?.trim() || null;
   const canonical = $('link[rel="canonical"]').attr("href")?.trim() || null;
-  const metaRobots = ($('meta[name="robots"]').attr("content") || "").toLowerCase().trim() || null;
+  const metaRobots =
+    $('meta[name="robots" i], meta[name="googlebot" i]')
+      .map((_, el) => $(el).attr("content")?.toLowerCase().trim())
+      .get()
+      .join(", ") || null;
   const xr = (opts.xRobotsTag || "").toLowerCase();
-  const noindex = (metaRobots?.includes("noindex") ?? false) || xr.includes("noindex");
-  const nofollow = (metaRobots?.includes("nofollow") ?? false) || xr.includes("nofollow");
+  const noindex = hasRobotsDirective(metaRobots ?? "", "noindex") || hasRobotsDirective(xr, "noindex");
+  const nofollow = hasRobotsDirective(metaRobots ?? "", "nofollow") || hasRobotsDirective(xr, "nofollow");
   const indexable = (opts.status ?? 200) === 200 && !noindex && !opts.robotsDisallowed;
 
   const h1Count = $("h1").length;
@@ -153,7 +163,7 @@ export function analyzeHtml(
       schemaInvalid++; // broken JSON-LD is silently dropped by Google
       return;
     }
-    const arr = Array.isArray(data) ? data : (data as Record<string, unknown>)["@graph"] ?? [data];
+    const arr = Array.isArray(data) ? data : (data as Record<string, unknown> | null)?.["@graph"] ?? [data];
     for (const node of (Array.isArray(arr) ? arr : [arr]) as Record<string, unknown>[]) {
       if (!node || typeof node !== "object") continue;
       const t = node["@type"];
@@ -167,13 +177,20 @@ export function analyzeHtml(
     }
   });
 
+  let base = opts.url;
+  try {
+    base = new URL($("base[href]").attr("href") ?? "", opts.url).href;
+  } catch {
+    /* unparseable <base>: browsers ignore it too */
+  }
+
   const hreflang: { lang: string; href: string }[] = [];
   $('link[rel="alternate"][hreflang]').each((_, el) => {
     const lang = $(el).attr("hreflang");
     const href = $(el).attr("href");
     if (!lang || !href) return;
     try {
-      hreflang.push({ lang, href: new URL(href, opts.url).href });
+      hreflang.push({ lang, href: new URL(href, base).href });
     } catch {
       /* unparseable hreflang href */
     }
@@ -188,7 +205,7 @@ export function analyzeHtml(
     const href = $(el).attr("href") || "";
     if (href.startsWith("#") || href.startsWith("mailto:") || href.startsWith("tel:") || href.startsWith("javascript:")) return;
     try {
-      const u = new URL(href, opts.url);
+      const u = new URL(href, base);
       if (u.protocol !== "http:" && u.protocol !== "https:") return;
       u.hash = "";
       allLinks.add(u.href);
@@ -294,7 +311,10 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   let status = 0;
   let finalUrl = rawUrl;
   try {
-    res = await fetch(rawUrl, { headers: { "User-Agent": "searchlight on-page auditor" } });
+    res = await fetch(rawUrl, {
+      headers: { "User-Agent": "searchlight on-page auditor" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     status = res.status;
     finalUrl = res.url || rawUrl;
     html = await res.text();
@@ -346,7 +366,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   // --- robots noindex (meta OR X-Robots-Tag header) ---
   if (sig.noindex) {
-    const src = sig.metaRobots?.includes("noindex") ? `meta robots = "${sig.metaRobots}"` : `X-Robots-Tag = "${sig.xRobotsTag}"`;
+    const src = hasRobotsDirective(sig.metaRobots ?? "", "noindex") ? `meta robots = "${sig.metaRobots}"` : `X-Robots-Tag = "${sig.xRobotsTag}"`;
     add("critical", "robots:noindex", "This page has a 'noindex' instruction", "A noindex instruction tells Google to keep this page out of search entirely.", "Remove the noindex if you want this page to rank.", src);
   }
 

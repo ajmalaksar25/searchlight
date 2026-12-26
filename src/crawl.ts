@@ -1,7 +1,7 @@
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
-import { analyzeHtml } from "./audit.js";
-import { fetchText, extractLocs, robotsBlocks } from "./util/web.js";
+import { analyzeHtml, hasRobotsDirective } from "./audit.js";
+import { FETCH_TIMEOUT_MS, fetchText, extractLocs, parseRobotsGroups, robotsBlocks } from "./util/web.js";
 
 /**
  * Direct-fetch recursive site crawler. Unlike coverage.ts (which inspects URLs
@@ -136,24 +136,10 @@ export interface Robots {
   sitemaps: string[];
 }
 
-/** Minimal robots.txt parser: Disallow/Allow paths + Sitemap: directives for the `*` group. */
+/** Disallow/Allow paths of the `*` group + every Sitemap: directive. */
 export function parseRobots(text: string): Robots {
-  const disallow: string[] = [];
-  const allow: string[] = [];
-  const sitemaps: string[] = [];
-  let active = false;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*/, "").trim();
-    if (!line) continue;
-    const idx = line.indexOf(":");
-    if (idx < 0) continue;
-    const field = line.slice(0, idx).trim().toLowerCase();
-    const val = line.slice(idx + 1).trim();
-    if (field === "user-agent") active = val === "*";
-    else if (field === "sitemap") sitemaps.push(val);
-    else if (field === "disallow" && active && val) disallow.push(val);
-    else if (field === "allow" && active && val) allow.push(val);
-  }
+  const { disallow, allow } = parseRobotsGroups(text)["*"] ?? { disallow: [], allow: [] };
+  const sitemaps = [...text.matchAll(/^\s*sitemap\s*:\s*([^\s#]+)/gim)].map((m) => m[1]);
   return { disallow, allow, sitemaps };
 }
 
@@ -175,14 +161,29 @@ function isDisallowed(url: string, robots: RobotsMap): boolean {
 
 // ---------- fetch helpers ----------
 
+/** Fetch an origin's robots.txt, remember its rules, and return its sitemaps. Throws if unreadable. */
+async function loadRobots(origin: string, robots: RobotsMap): Promise<string[]> {
+  const host = hostOf(origin) ?? origin;
+  robots[host] = { disallow: [], allow: [] };
+  const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA));
+  robots[host] = { disallow, allow };
+  return sitemaps;
+}
+
 /** Fetch a sitemap (one level of sitemap-index expansion) and add same-site page URLs. */
-async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: string) => boolean): Promise<void> {
+export async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: string) => boolean): Promise<void> {
   let xml: string;
   try {
     xml = await fetchText(sitemapUrl, UA);
   } catch {
     return;
   }
+  const add = (locs: string[]) => {
+    for (const loc of locs) {
+      const u = normalize(loc, sitemapUrl);
+      if (u && inSite(u)) into.add(u);
+    }
+  };
   const locs = extractLocs(xml);
   if (/<sitemapindex[\s>]/i.test(xml)) {
     for (const child of locs.slice(0, 50)) {
@@ -192,10 +193,10 @@ async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: str
       } catch {
         continue;
       }
-      for (const u of extractLocs(childXml)) if (inSite(u)) into.add(u);
+      add(extractLocs(childXml));
     }
   } else {
-    for (const u of locs) if (inSite(u)) into.add(u);
+    add(locs);
   }
 }
 
@@ -210,25 +211,36 @@ interface FetchResult {
   error?: string;
 }
 
-/** Fetch a URL following redirects MANUALLY so the full hop chain is captured. */
-async function fetchFollowing(url: string): Promise<FetchResult> {
+/** Host without `www.`: www <-> apex redirects belong to the site even on a URL-prefix property. */
+const bareHost = (url: string) => hostOf(url)?.replace(/^www\./, "");
+
+/**
+ * Fetch a URL following redirects MANUALLY so the full hop chain is captured.
+ * A hop that leaves the site is recorded, not requested.
+ */
+async function fetchFollowing(url: string, inSite: (u: string) => boolean): Promise<FetchResult> {
   const chain: RedirectHop[] = [];
   let current = url;
+  const failed = (e: unknown): FetchResult => ({
+    status: 0,
+    finalUrl: current,
+    chain,
+    loop: false,
+    contentType: null,
+    xRobotsTag: null,
+    body: "",
+    error: e instanceof Error ? e.message : String(e),
+  });
   for (let i = 0; i <= MAX_REDIRECT_HOPS; i++) {
     let res: Response;
     try {
-      res = await fetch(current, { redirect: "manual", headers: { "User-Agent": UA } });
+      res = await fetch(current, {
+        redirect: "manual",
+        headers: { "User-Agent": UA },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
     } catch (e) {
-      return {
-        status: 0,
-        finalUrl: current,
-        chain,
-        loop: false,
-        contentType: null,
-        xRobotsTag: null,
-        body: "",
-        error: e instanceof Error ? e.message : String(e),
-      };
+      return failed(e);
     }
     const status = res.status;
     const contentType = res.headers.get("content-type");
@@ -242,11 +254,20 @@ async function fetchFollowing(url: string): Promise<FetchResult> {
         // genuine cycle (self-redirect or A->B->A)
         return { status, finalUrl: next, chain, loop: true, contentType, xRobotsTag, body: "" };
       }
+      if (!inSite(next) && bareHost(next) !== bareHost(url)) {
+        return { status, finalUrl: next, chain, loop: false, contentType, xRobotsTag, body: "" };
+      }
       current = next;
       continue;
     }
     const isHtml = !!contentType && contentType.includes("text/html");
-    const body = isHtml ? await res.text().catch(() => "") : "";
+    let body = "";
+    try {
+      if (isHtml) body = await res.text();
+      else await res.body?.cancel(); // don't download PDFs, images, ...
+    } catch (e) {
+      return failed(e);
+    }
     return { status, finalUrl: current, chain, loop: false, contentType, xRobotsTag, body };
   }
   // exhausted MAX_REDIRECT_HOPS without a cycle: a long unresolved chain, not a loop
@@ -277,8 +298,8 @@ function analyze(
     title: null,
     canonical: null,
     metaRobots: null,
-    noindex: xr.includes("noindex"), // header applies even to non-HTML / non-200
-    nofollow: xr.includes("nofollow"),
+    noindex: hasRobotsDirective(xr, "noindex"), // header applies even to non-HTML / non-200
+    nofollow: hasRobotsDirective(xr, "nofollow"),
     indexable: false,
     hreflang: [],
     schemaInvalid: 0,
@@ -351,20 +372,19 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     const origins = originsFor(siteUrl);
     if (!siteUrl.startsWith("sc-domain:")) seeds.add(siteUrl); // path-scoped prefix root
     for (const o of origins) {
-      seeds.add(o + "/");
-      const host = hostOf(o) ?? o;
+      let sitemaps: string[] = [];
       try {
-        const txt = await fetchText(o + "/robots.txt", UA);
-        const pr = parseRobots(txt);
-        robots[host] = { disallow: pr.disallow, allow: pr.allow };
-        for (const sm of pr.sitemaps) await addSitemap(sm, seeds, inSite);
-      } catch {
-        robots[host] = { disallow: [], allow: [] };
+        sitemaps = await loadRobots(o, robots);
+      } catch (e) {
+        // fetch throws TypeError when it can't connect: the guessed www host doesn't exist.
+        if (o !== origins[0] && e instanceof TypeError) continue;
       }
+      seeds.add(o + "/");
+      for (const sm of sitemaps) await addSitemap(sm, seeds, inSite);
       await addSitemap(o + "/sitemap.xml", seeds, inSite);
     }
     try {
-      for (const u of await collectCandidates(siteUrl)) if (inSite(u)) seeds.add(u);
+      for (const u of await collectCandidates(siteUrl)) seeds.add(normalize(u, siteUrl) ?? u);
     } catch {
       /* GSC unavailable — direct seeds still drive the crawl */
     }
@@ -386,6 +406,8 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       const item = state.frontier.shift()!;
       queued.delete(item.url);
       if (cache[item.url]) continue; // already crawled
+      const host = hostOf(item.url);
+      if (host && !state.robots[host]) await loadRobots(new URL(item.url).origin, state.robots).catch(() => {});
       if (isDisallowed(item.url, state.robots)) {
         skippedByRobots++;
         continue;
@@ -396,7 +418,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
 
     const t0 = Date.now();
     const results = await Promise.all(
-      batch.map((item) => fetchFollowing(item.url).then((fr) => analyze(item.url, item.depth, fr, inSite)))
+      batch.map((item) => fetchFollowing(item.url, inSite).then((fr) => analyze(item.url, item.depth, fr, inSite)))
     );
     for (const rec of results) {
       if (!cache[rec.url]) total++;
@@ -417,7 +439,8 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     if (state.frontier.length > 0 && crawledThisRun < maxPages && elapsed < 600) await sleep(600 - elapsed);
   }
 
-  state.done = state.frontier.length === 0;
+  const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
+  state.done = state.frontier.length === 0 || capped;
   state.lastRunAt = new Date().toISOString();
   writeSiteJson(siteUrl, "crawl.json", cache);
   writeSiteJson(siteUrl, "crawl-state.json", state);
@@ -442,7 +465,9 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     errors,
     statusCounts,
     redirectsFound,
-    note: state.done
+    note: capped
+      ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
+      : state.done
       ? `Crawl complete — ${Object.keys(cache).length} pages.`
       : `${state.frontier.length} URLs still queued — run crawl_site again to continue (up to ${CRAWL_CAP} pages total).`,
   };
