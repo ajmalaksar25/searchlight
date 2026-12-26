@@ -26,7 +26,8 @@ childProcess.spawn = (command, args) => {
   state.opened.push([command, ...args].join(" "));
   const child = new EventEmitter();
   child.unref = () => {};
-  setImmediate(() => child.emit("spawn"));
+  // On Windows `open` waits for its PowerShell launcher to close, not just to start.
+  setImmediate(() => (child.emit("spawn"), child.emit("close", 0)));
   return child;
 };
 require("node:module").syncBuiltinESMExports();
