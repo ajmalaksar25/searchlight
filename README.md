@@ -151,6 +151,8 @@ provisioning tools.
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
 canonicals/orphans/link-graph/schema/hreflang) you can share as Markdown.
+`site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
+what to fix and the pages linking to it, paged by `offset`.
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day

@@ -4,7 +4,7 @@ import http from "node:http";
 import "../test-support/fake-google.cjs";
 
 const { crawlSite, loadCrawl, parseRobots } = await import("../dist/crawl.js");
-const { siteAudit } = await import("../dist/siteaudit.js");
+const { siteAudit, siteAuditRule } = await import("../dist/siteaudit.js");
 const { analyzeHtml } = await import("../dist/audit.js");
 const { extractLocs, robotsBlocks, robotsMatchLen } = await import("../dist/util/web.js");
 const { writeSiteJson } = await import("../dist/cache.js");
@@ -171,4 +171,49 @@ test("noindex is read from `none`, uppercase names and the googlebot tag", () =>
 
 test("extractLocs reads CDATA-wrapped URLs", () => {
   assert.deepEqual(extractLocs("<loc><![CDATA[https://x.com/a]]></loc><loc> https://x.com/b </loc>"), ["https://x.com/a", "https://x.com/b"]);
+});
+
+test("one rule lists every affected URL with what is needed to fix it", async () => {
+  const url = await site({
+    "/": '<a href="/gone">g</a><a href="/a">a</a><a href="/old">o</a><a href="/blog">blog</a>',
+    "/a": '<title>Same</title><a href="/gone">g</a><a href="/blog/">slash</a>',
+    "/b": "<title>Same</title>",
+    "/old": (_req, res) => res.writeHead(301, { location: "/gone2" }).end(),
+    "/blog/": (_req, res) => res.writeHead(302, { location: "/blog" }).end(),
+    "/blog": '<a href="/b">b</a>',
+  });
+  await crawlSite(url);
+  const broken = siteAuditRule(url, "status:4xx");
+  assert.equal(broken.total, 2);
+  const byUrl = Object.fromEntries(broken.pages.map((p) => [p.url, p]));
+  assert.equal(byUrl[url + "gone"].status, 404);
+  assert.deepEqual(byUrl[url + "gone"].linkedFrom.sort(), [url, url + "a"]);
+  // reached only through a redirect: the linking page and the old address are both named
+  assert.deepEqual(byUrl[url + "gone2"].redirectedFrom, [url + "old"]);
+  assert.deepEqual(byUrl[url + "gone2"].linkedFrom, [url]);
+  // links to the page a slash variant redirects to are not links to the variant
+  assert.deepEqual(siteAuditRule(url, "redirect:temporary").pages[0].linkedFrom, [url + "a"]);
+  assert.deepEqual(siteAuditRule(url, "dup:titles").pages.map((p) => p.title), ["Same", "Same"]);
+});
+
+test("a long rule list is paged by offset and states the total", () => {
+  const url = "https://long.test/";
+  const rec = (path, extra) => [url + path, { url: url + path, finalUrl: url + path, status: 200, contentType: "text/html", redirectChain: [], internalLinks: [], hreflang: [], schemaInvalid: 0, ...extra }];
+  const links = Array.from({ length: 120 }, (_, i) => url + i);
+  writeSiteJson(url, "crawl.json", Object.fromEntries([rec("", { internalLinks: links }), ...links.map((_, i) => rec(String(i), { status: 404 }))]));
+  const seen = [];
+  for (let offset = 0; offset !== undefined; ) {
+    const r = siteAuditRule(url, "status:4xx", offset);
+    assert.equal(r.total, 120);
+    seen.push(...r.pages.map((p) => p.url));
+    offset = r.nextOffset;
+  }
+  assert.deepEqual(seen, links);
+});
+
+test("a rule with nothing to report says so, and an unknown rule lists the valid ones", async () => {
+  const url = await site({ "/": "home" });
+  await crawlSite(url);
+  assert.equal(siteAuditRule(url, "status:5xx").total, 0);
+  assert.throws(() => siteAuditRule(url, "nope"), /status:4xx.*links:orphan/);
 });

@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "./diagnose.js";
-import { loadCrawl, type CrawlRecord } from "./crawl.js";
+import { loadCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { normKey } from "./util/web.js";
 
 /**
@@ -47,22 +47,85 @@ function pathOf(u: string): string {
 
 const SEV_WEIGHT: Record<Severity, number> = { critical: 3, warning: 2, info: 1, good: 0 };
 
-export function siteAudit(siteUrl: string): SiteAudit {
-  const cache = loadCrawl(siteUrl);
-  const records = Object.values(cache);
+/** What one rule found: the affected pages, and what a fix needs to know about each. */
+interface Rule {
+  finding?: Finding;
+  records: CrawlRecord[];
+  detail?: (r: CrawlRecord) => Record<string, unknown>;
+}
 
-  if (records.length === 0) {
-    return {
-      siteUrl,
-      crawledPages: 0,
-      score: 0,
-      grade: "F",
-      headline: "No crawl data yet — run crawl_site first, then re-run site_audit.",
-      metrics: { total: 0, indexable: 0, noindex: 0, redirected: 0, broken: 0, errors: 0, orphans: 0, statusCounts: {} },
-      graph: { nodes: 0, edges: 0, orphanSample: [], mostLinked: [] },
-      findings: [],
-    };
+export interface AffectedPage {
+  url: string;
+  redirectedFrom?: string[]; // other addresses that redirect here
+  linkedFrom: string[]; // pages linking to it, directly or through one of those
+  [detail: string]: unknown;
+}
+
+export interface RuleAudit extends Partial<Pick<Finding, "severity" | "title" | "why" | "whatToDo">> {
+  siteUrl: string;
+  rule: string;
+  total: number;
+  offset: number;
+  nextOffset?: number; // set when there is more
+  pages: AffectedPage[];
+  note?: string;
+}
+
+const NO_CRAWL = "No crawl data yet — run crawl_site first, then re-run site_audit.";
+// One page of a rule list ends at whichever comes first. A single row is never cut.
+const PAGE_ROWS = 50;
+const PAGE_LINKS = 500;
+
+export function siteAudit(siteUrl: string): SiteAudit {
+  return analyzeCrawl(siteUrl, loadCrawl(siteUrl)).audit;
+}
+
+/** Every page affected by one rule (a finding id), from `offset` on. */
+export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAudit {
+  const cache = loadCrawl(siteUrl);
+  const { rules } = analyzeCrawl(siteUrl, cache);
+  const hit = rules.get(rule);
+  if (!hit) throw new Error(`Unknown rule "${rule}". Valid rules: ${[...rules.keys()].join(", ")}.`);
+
+  // Exact URLs, not normKey: a page linking to /blog does not link to the /blog/ that redirects to it.
+  const linkers = new Map<string, string[]>();
+  const redirects = new Map<string, string[]>();
+  const push = (map: Map<string, string[]>, k: string, v: string) => (map.get(k) ?? map.set(k, []).get(k)!).push(v);
+  for (const r of Object.values(cache)) {
+    for (const link of r.internalLinks) if (link !== r.url) push(linkers, link, r.url);
+    if (r.redirectChain.length > 0 && r.finalUrl !== r.url) push(redirects, r.finalUrl, r.url);
   }
+
+  const pages: AffectedPage[] = [];
+  let links = 0;
+  for (const r of hit.records.slice(offset)) {
+    const redirectedFrom = redirects.get(r.url);
+    const linkedFrom = [...new Set([r.url, ...(redirectedFrom ?? [])].flatMap((u) => linkers.get(u) ?? []))];
+    if (pages.length === PAGE_ROWS || (pages.length > 0 && links + linkedFrom.length > PAGE_LINKS)) break;
+    links += linkedFrom.length;
+    pages.push({ url: r.url, ...hit.detail?.(r), ...(redirectedFrom && { redirectedFrom }), linkedFrom });
+  }
+
+  const total = hit.records.length;
+  const end = offset + pages.length;
+  const { severity, title, why, whatToDo } = hit.finding ?? {};
+  return {
+    siteUrl,
+    rule,
+    severity,
+    title,
+    why,
+    whatToDo,
+    total,
+    offset,
+    nextOffset: end < total ? end : undefined,
+    pages,
+    note: Object.keys(cache).length === 0 ? NO_CRAWL : total === 0 ? "No crawled page is affected by this rule." : undefined,
+  };
+}
+
+function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; rules: Map<string, Rule> } {
+  const records = Object.values(cache);
 
   // --- internal-link graph (in-degree) ---
   // A link to a URL that redirects should credit its target, else the target
@@ -96,72 +159,58 @@ export function siteAudit(siteUrl: string): SiteAudit {
   );
 
   const findings: Finding[] = [];
-  const sample = (recs: CrawlRecord[]) => recs.slice(0, 10).map((r) => r.url);
+  const rules = new Map<string, Rule>();
+  /** Register a rule; it becomes a finding only when a page is affected. */
   const add = (
     severity: Severity,
     id: string,
-    recs: CrawlRecord[] | string[],
+    recs: CrawlRecord[],
     title: string,
     why: string,
     whatToDo: string,
-    technical?: string
+    opts: { technical?: string; detail?: Rule["detail"]; urls?: string[] } = {} // urls: when the finding counts something other than pages
   ) => {
-    const urls = recs.length && typeof recs[0] === "string" ? (recs as string[]).slice(0, 10) : sample(recs as CrawlRecord[]);
-    findings.push({ id, severity, title, why, whatToDo, technical, count: recs.length, sampleUrls: urls });
+    const urls = opts.urls ?? recs.map((r) => r.url);
+    const finding: Finding | undefined = urls.length
+      ? { id, severity, title, why, whatToDo, technical: opts.technical, count: urls.length, sampleUrls: urls.slice(0, 10) }
+      : undefined;
+    if (finding) findings.push(finding);
+    rules.set(id, { finding, records: recs, detail: opts.detail });
   };
 
   // --- status inventory ---
   const s4 = records.filter((r) => r.status >= 400 && r.status < 500);
   const s5 = records.filter((r) => r.status >= 500);
   const errs = records.filter((r) => r.status === 0);
-  if (s4.length) {
-    add("critical", "status:4xx", s4, `${s4.length} page${s4.length > 1 ? "s" : ""} return a 4xx error`, "Linked pages that return 'not found' or similar can't be indexed and waste crawl budget — and users hit dead ends.", "Fix or remove the links to these URLs, or restore the pages so they return 200.");
-  }
-  if (s5.length) {
-    add("critical", "status:5xx", s5, `${s5.length} page${s5.length > 1 ? "s" : ""} return a 5xx server error`, "Server errors make pages unreachable for Google and visitors — persistent 5xx can get pages dropped from the index.", "Investigate the server errors on these URLs and make them return 200.");
-  }
-  if (errs.length) {
-    add("warning", "status:error", errs, `${errs.length} URL${errs.length > 1 ? "s" : ""} could not be fetched`, "These didn't respond at all (DNS/timeout/connection) during the crawl, so neither we nor Google could read them.", "Check these URLs load in a browser; if they're dead, remove the links pointing to them.");
-  }
+  add("critical", "status:4xx", s4, `${s4.length} page${s4.length > 1 ? "s" : ""} return a 4xx error`, "Linked pages that return 'not found' or similar can't be indexed and waste crawl budget — and users hit dead ends.", "Fix or remove the links to these URLs, or restore the pages so they return 200.", { detail: (r) => ({ status: r.status }) });
+  add("critical", "status:5xx", s5, `${s5.length} page${s5.length > 1 ? "s" : ""} return a 5xx server error`, "Server errors make pages unreachable for Google and visitors — persistent 5xx can get pages dropped from the index.", "Investigate the server errors on these URLs and make them return 200.", { detail: (r) => ({ status: r.status }) });
+  add("warning", "status:error", errs, `${errs.length} URL${errs.length > 1 ? "s" : ""} could not be fetched`, "These didn't respond at all (DNS/timeout/connection) during the crawl, so neither we nor Google could read them.", "Check these URLs load in a browser; if they're dead, remove the links pointing to them.", { detail: (r) => ({ error: r.error }) });
 
   // --- redirects ---
+  const hops = (r: CrawlRecord) => ({ status: r.status, hops: r.redirectChain.map((h) => ({ url: h.url, status: h.status })), finalUrl: r.finalUrl, error: r.error });
   const loops = records.filter((r) => r.redirectLoop);
   const longChains = records.filter((r) => !r.redirectLoop && r.redirectChain.length > 1);
   const tempRedirects = records.filter((r) => r.redirectChain.some((h) => h.status === 302 || h.status === 307));
-  if (loops.length) {
-    add("critical", "redirect:loop", loops, `${loops.length} URL${loops.length > 1 ? "s" : ""} redirect in a loop`, "A redirect loop never resolves — the page is completely unreachable for Google and users.", "Fix the redirect target so it lands on a single working URL that returns 200.");
-  }
-  if (longChains.length) {
-    add("warning", "redirect:chain", longChains, `${longChains.length} URL${longChains.length > 1 ? "s" : ""} redirect through 2+ hops`, "Each extra hop slows the page and Google may stop following long chains, so link equity leaks.", "Collapse each chain to a single hop that goes straight to the final 200 URL.", `e.g. ${longChains[0].url} -> ${longChains[0].redirectChain.length} hops -> ${longChains[0].finalUrl}`);
-  }
-  if (tempRedirects.length) {
-    add("info", "redirect:temporary", tempRedirects, `${tempRedirects.length} redirect${tempRedirects.length > 1 ? "s use" : " uses"} a temporary (302/307) status`, "A 302/307 tells Google the move is temporary, so it keeps the OLD URL indexed. If the move is permanent that's the wrong signal.", "If the redirect is permanent, change it to a 301 so Google transfers ranking to the new URL.");
-  }
+  add("critical", "redirect:loop", loops, `${loops.length} URL${loops.length > 1 ? "s" : ""} redirect in a loop`, "A redirect loop never resolves — the page is completely unreachable for Google and users.", "Fix the redirect target so it lands on a single working URL that returns 200.", { detail: hops });
+  add("warning", "redirect:chain", longChains, `${longChains.length} URL${longChains.length > 1 ? "s" : ""} redirect through 2+ hops`, "Each extra hop slows the page and Google may stop following long chains, so link equity leaks.", "Collapse each chain to a single hop that goes straight to the final 200 URL.", { technical: longChains[0] && `e.g. ${longChains[0].url} -> ${longChains[0].redirectChain.length} hops -> ${longChains[0].finalUrl}`, detail: hops });
+  add("info", "redirect:temporary", tempRedirects, `${tempRedirects.length} redirect${tempRedirects.length > 1 ? "s use" : " uses"} a temporary (302/307) status`, "A 302/307 tells Google the move is temporary, so it keeps the OLD URL indexed. If the move is permanent that's the wrong signal.", "If the redirect is permanent, change it to a 301 so Google transfers ranking to the new URL.", { detail: hops });
 
   // --- indexability ---
   const noidx = records.filter((r) => r.status === 200 && r.noindex);
-  if (noidx.length) {
-    add("warning", "index:noindex", noidx, `${noidx.length} crawlable page${noidx.length > 1 ? "s have" : " has"} a noindex instruction`, "These pages load fine but tell Google to keep them out of search (via meta robots or X-Robots-Tag). Fine if intentional, a silent traffic leak if not.", "Confirm each of these should be hidden; remove the noindex from any that should rank.");
-  }
+  add("warning", "index:noindex", noidx, `${noidx.length} crawlable page${noidx.length > 1 ? "s have" : " has"} a noindex instruction`, "These pages load fine but tell Google to keep them out of search (via meta robots or X-Robots-Tag). Fine if intentional, a silent traffic leak if not.", "Confirm each of these should be hidden; remove the noindex from any that should rank.", { detail: (r) => ({ metaRobots: r.metaRobots, xRobotsTag: r.xRobotsTag }) });
 
   // --- structured data validity ---
   const invalidSchema = records.filter((r) => r.schemaInvalid > 0);
-  if (invalidSchema.length) {
-    add("warning", "schema:invalid", invalidSchema, `${invalidSchema.length} page${invalidSchema.length > 1 ? "s have" : " has"} invalid structured data`, "Google silently ignores JSON-LD it can't parse, so these pages get zero rich-result benefit and you never see an error.", "Fix the JSON syntax in the structured-data scripts (validate with Google's Rich Results Test).");
-  }
+  add("warning", "schema:invalid", invalidSchema, `${invalidSchema.length} page${invalidSchema.length > 1 ? "s have" : " has"} invalid structured data`, "Google silently ignores JSON-LD it can't parse, so these pages get zero rich-result benefit and you never see an error.", "Fix the JSON syntax in the structured-data scripts (validate with Google's Rich Results Test).", { detail: (r) => ({ invalidBlocks: r.schemaInvalid }) });
 
   // --- hreflang reciprocity (only when hreflang is used) ---
-  const nonReciprocal = records.filter((r) => {
-    if (r.status !== 200 || r.hreflang.length === 0) return false;
-    return r.hreflang.some((e) => {
-      const target = byKey.get(normKey(e.href));
-      if (!target || normKey(target.url) === normKey(r.url)) return false; // off-site/self: skip
-      return !target.hreflang.some((back) => normKey(back.href) === normKey(r.url));
-    });
-  });
-  if (nonReciprocal.length) {
-    add("warning", "hreflang:non-reciprocal", nonReciprocal, `${nonReciprocal.length} page${nonReciprocal.length > 1 ? "s have" : " has"} a non-reciprocal hreflang link`, "hreflang must be mutual: if page A points to B as a language alternate, B must point back to A. One-way hreflang is ignored by Google, so your international pages don't get connected.", "Add the return hreflang link on each target page (every alternate should list all the others, including itself).");
-  }
+  const lacksReturn = (r: CrawlRecord, href: string) => {
+    const target = byKey.get(normKey(href));
+    if (!target || normKey(target.url) === normKey(r.url)) return false; // off-site/self: skip
+    return !target.hreflang.some((back) => normKey(back.href) === normKey(r.url));
+  };
+  const nonReciprocal = records.filter((r) => r.status === 200 && r.hreflang.some((e) => lacksReturn(r, e.href)));
+  add("warning", "hreflang:non-reciprocal", nonReciprocal, `${nonReciprocal.length} page${nonReciprocal.length > 1 ? "s have" : " has"} a non-reciprocal hreflang link`, "hreflang must be mutual: if page A points to B as a language alternate, B must point back to A. One-way hreflang is ignored by Google, so your international pages don't get connected.", "Add the return hreflang link on each target page (every alternate should list all the others, including itself).", { detail: (r) => ({ noReturnLinkFrom: r.hreflang.filter((e) => lacksReturn(r, e.href)).map((e) => e.href) }) });
 
   // --- canonical health ---
   const missingCanon = html200.filter((r) => !r.canonical);
@@ -183,15 +232,9 @@ export function siteAudit(siteUrl: string): SiteAudit {
       slashMismatch.push(r); // same path, differs only by trailing slash
     }
   }
-  if (missingCanon.length) {
-    add("info", "canonical:missing", missingCanon, `${missingCanon.length} page${missingCanon.length > 1 ? "s have" : " has"} no canonical tag`, "Without a canonical, Google may treat URL variants (slashes, params, www) as duplicates and pick the wrong one.", "Add a self-referencing canonical to each page.");
-  }
-  if (hostProtoMismatch.length) {
-    add("warning", "canonical:host", hostProtoMismatch, `${hostProtoMismatch.length} page${hostProtoMismatch.length > 1 ? "s point" : " points"} their canonical at a different host/protocol`, "This is the www-vs-apex / http-vs-https canonical split — if the live redirect and the canonical disagree, Google sees duplicates and may index the wrong URL.", "Make the canonical host+protocol match the one you actually redirect to.", `e.g. ${hostProtoMismatch[0].url} -> canonical ${hostProtoMismatch[0].canonical}`);
-  }
-  if (slashMismatch.length) {
-    add("info", "canonical:slash", slashMismatch, `${slashMismatch.length} canonical${slashMismatch.length > 1 ? "s differ" : " differs"} from the live URL only by a trailing slash`, "A canonical that doesn't exactly match the URL Google crawled adds a small ambiguity Google has to resolve.", "Make the canonical string exactly match the served URL (with or without the trailing slash, consistently).");
-  }
+  add("info", "canonical:missing", missingCanon, `${missingCanon.length} page${missingCanon.length > 1 ? "s have" : " has"} no canonical tag`, "Without a canonical, Google may treat URL variants (slashes, params, www) as duplicates and pick the wrong one.", "Add a self-referencing canonical to each page.");
+  add("warning", "canonical:host", hostProtoMismatch, `${hostProtoMismatch.length} page${hostProtoMismatch.length > 1 ? "s point" : " points"} their canonical at a different host/protocol`, "This is the www-vs-apex / http-vs-https canonical split — if the live redirect and the canonical disagree, Google sees duplicates and may index the wrong URL.", "Make the canonical host+protocol match the one you actually redirect to.", { technical: hostProtoMismatch[0] && `e.g. ${hostProtoMismatch[0].url} -> canonical ${hostProtoMismatch[0].canonical}`, detail: (r) => ({ canonical: r.canonical }) });
+  add("info", "canonical:slash", slashMismatch, `${slashMismatch.length} canonical${slashMismatch.length > 1 ? "s differ" : " differs"} from the live URL only by a trailing slash`, "A canonical that doesn't exactly match the URL Google crawled adds a small ambiguity Google has to resolve.", "Make the canonical string exactly match the served URL (with or without the trailing slash, consistently).", { detail: (r) => ({ canonical: r.canonical }) });
 
   // --- duplicate URL variants (same page at slash/case variants) ---
   const byNorm = new Map<string, CrawlRecord[]>();
@@ -200,9 +243,7 @@ export function siteAudit(siteUrl: string): SiteAudit {
     (byNorm.get(k) ?? byNorm.set(k, []).get(k)!).push(r);
   }
   const variantDups = [...byNorm.values()].filter((a) => a.length >= 2).flat();
-  if (variantDups.length) {
-    add("warning", "dup:url-variants", variantDups, `${variantDups.length} URLs are duplicate variants of another page`, "The same page is reachable at more than one URL (trailing-slash or case variants). Google splits ranking signals across them unless one canonical wins.", "Pick one URL form, 301 the variants to it, and make canonicals agree.");
-  }
+  add("warning", "dup:url-variants", variantDups, `${variantDups.length} URLs are duplicate variants of another page`, "The same page is reachable at more than one URL (trailing-slash or case variants). Google splits ranking signals across them unless one canonical wins.", "Pick one URL form, 301 the variants to it, and make canonicals agree.", { detail: (r) => ({ variants: byNorm.get(normKey(r.url))!.filter((o) => o !== r).map((o) => o.url) }) });
 
   // --- URL-parameter duplication ---
   const byPath = new Map<string, Set<string>>();
@@ -217,9 +258,8 @@ export function siteAudit(siteUrl: string): SiteAudit {
     }
   }
   const paramPaths = [...byPath.entries()].filter(([, s]) => s.size >= 2);
-  if (paramPaths.length) {
-    add("info", "dup:url-params", paramPaths.map(([p]) => p), `${paramPaths.length} path${paramPaths.length > 1 ? "s have" : " has"} multiple URL-parameter variants`, "The same page crawled under different query strings can create near-duplicate URLs — wasting crawl budget and splitting signals.", "Canonicalize parameterized URLs to the clean version, or handle parameters consistently (consistent order, drop tracking params).");
-  }
+  const paramPages = paramPaths.flatMap(([, s]) => [...s].map((u) => cache[u]));
+  add("info", "dup:url-params", paramPages, `${paramPaths.length} path${paramPaths.length > 1 ? "s have" : " has"} multiple URL-parameter variants`, "The same page crawled under different query strings can create near-duplicate URLs — wasting crawl budget and splitting signals.", "Canonicalize parameterized URLs to the clean version, or handle parameters consistently (consistent order, drop tracking params).", { urls: paramPaths.map(([p]) => p), detail: (r) => ({ path: new URL(r.url).pathname }) });
 
   // --- duplicate titles ---
   const byTitle = new Map<string, CrawlRecord[]>();
@@ -229,14 +269,10 @@ export function siteAudit(siteUrl: string): SiteAudit {
     (byTitle.get(t) ?? byTitle.set(t, []).get(t)!).push(r);
   }
   const dupTitlePages = [...byTitle.values()].filter((a) => a.length >= 2).flat();
-  if (dupTitlePages.length) {
-    add("info", "dup:titles", dupTitlePages, `${dupTitlePages.length} pages share a <title> with another page`, "Identical titles suggest near-duplicate or thin pages, and give Google no way to tell them apart in results.", "Give each page a unique, descriptive title reflecting its specific content.");
-  }
+  add("info", "dup:titles", dupTitlePages, `${dupTitlePages.length} pages share a <title> with another page`, "Identical titles suggest near-duplicate or thin pages, and give Google no way to tell them apart in results.", "Give each page a unique, descriptive title reflecting its specific content.", { detail: (r) => ({ title: r.title }) });
 
   // --- orphans ---
-  if (orphans.length) {
-    add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links point to them)`, "Pages nothing links to are hard for Google to discover and rank — they were only found here via the sitemap. Internal links pass authority and aid crawling.", "Add internal links to these pages from related, well-linked pages.");
-  }
+  add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links point to them)`, "Pages nothing links to are hard for Google to discover and rank — they were only found here via the sitemap. Internal links pass authority and aid crawling.", "Add internal links to these pages from related, well-linked pages.");
 
   // --- rank: severity, then affected-page count ---
   findings.sort((a, b) => SEV_WEIGHT[b.severity] - SEV_WEIGHT[a.severity] || (b.count ?? 0) - (a.count ?? 0));
@@ -270,7 +306,7 @@ export function siteAudit(siteUrl: string): SiteAudit {
       ? `${records.length} pages crawled, ${metrics.indexable} indexable; ${findings.length} thing${findings.length > 1 ? "s" : ""} worth improving.`
       : `${records.length} pages crawled and nothing critical found — clean technical foundation.`;
 
-  return {
+  const audit: SiteAudit = {
     siteUrl,
     crawledPages: records.length,
     score,
@@ -280,4 +316,6 @@ export function siteAudit(siteUrl: string): SiteAudit {
     graph: { nodes: records.length, edges, orphanSample: orphans.slice(0, 10).map((r) => r.url), mostLinked },
     findings,
   };
+  if (records.length === 0) Object.assign(audit, { score: 0, grade: "F", headline: NO_CRAWL });
+  return { audit, rules };
 }
