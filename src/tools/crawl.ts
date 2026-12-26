@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { crawlSite } from "../crawl.js";
-import { siteAudit } from "../siteaudit.js";
+import { siteAudit, siteAuditRule, siteAuditCompare } from "../siteaudit.js";
 import { siteAuditReport } from "../report.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
@@ -35,7 +35,7 @@ export const register: ToolModule = (server, ctx) => {
         reset: z
           .boolean()
           .optional()
-          .describe("Discard any prior crawl for this site and start fresh. Default false (resume)."),
+          .describe("Start a fresh crawl, e.g. after fixes. The replaced one is kept for site_audit compare. Default false (resume)."),
       },
     },
     async ({ siteUrl, maxPages, reset }) => {
@@ -56,14 +56,31 @@ export const register: ToolModule = (server, ctx) => {
       description:
         "Turn the crawl (run crawl_site first) into a triaged, site-wide report: status inventory (4xx/5xx), " +
         "redirect chains/loops and 301-vs-302 guidance, noindex pages, canonical health (missing, host/protocol " +
-        "split, trailing-slash), and the internal-link graph with ORPHAN detection. Findings are ranked by " +
-        "severity then affected-page count ('fix these first'). Read-only and instant — reads the local crawl cache.",
-      inputSchema: { siteUrl: siteUrlOptional },
+        "split, trailing-slash), titles and meta descriptions (missing, duplicate, too long), H1 and image alt " +
+        "text, and the internal-link graph with ORPHAN detection. Findings are ranked by " +
+        "severity then affected-page count ('fix these first'). Pass `rule` (a finding id) to get EVERY affected URL " +
+        "of that one finding, with what to fix and the pages linking to it. After fixing, run crawl_site with " +
+        "reset: true and pass `compare: true` for fixed / new / still-open per rule. Read-only and instant — reads " +
+        "the local crawl cache.",
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        rule: z.string().optional().describe('A finding id from this audit, e.g. "status:4xx": list every affected URL.'),
+        offset: z.number().int().min(0).optional().describe("With `rule`: start here. Use the nextOffset of the last answer."),
+        compare: z.boolean().optional().describe("Compare the latest crawl with the one the last reset replaced."),
+      },
     },
-    async ({ siteUrl }) => {
+    async ({ siteUrl, rule, offset, compare }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(siteAudit(resolved));
+        if (compare) return ok(siteAuditCompare(resolved, rule, offset));
+        if (rule) return ok(siteAuditRule(resolved, rule, offset));
+        const audit = siteAudit(resolved);
+        const first = audit.findings[0];
+        return ok(
+          first
+            ? { ...audit, hint: `sampleUrls are examples. For every affected URL and the pages linking to it, call site_audit with a finding's id as rule, e.g. rule: "${first.id}".` }
+            : audit
+        );
       } catch (e) {
         return fail(e);
       }

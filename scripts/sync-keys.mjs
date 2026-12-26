@@ -27,7 +27,7 @@ const pagespeedApiKey = get("PSI_API_KEY") || get("SEARCHLIGHT_PAGESPEED_API_KEY
 const cruxApiKey = get("CRUX_API_KEY") || pagespeedApiKey;
 
 if (!pagespeedApiKey) {
-  console.error("No PSI_API_KEY (or GSC_PAGESPEED_API_KEY) found in .env.");
+  console.error("No PSI_API_KEY (or SEARCHLIGHT_PAGESPEED_API_KEY) found in .env.");
   process.exit(1);
 }
 

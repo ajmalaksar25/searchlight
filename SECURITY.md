@@ -100,6 +100,7 @@ inside the files themselves).
 | `sites/<hash>/quota.json` | `cache.ts:49` | daily URL-Inspection call counts (`cache.ts:41-50`) |
 | `sites/<hash>/meta.json` | `coverage.ts:167,210` | last candidate/inspect refresh timestamps |
 | `sites/<hash>/crawl.json` | `crawl.ts:422` | full crawl records: status, redirect chains, headers (X-Robots-Tag, content-type), title/canonical/meta-robots, hreflang, internal-link graph, indexability (`crawl.ts:32-53`) |
+| `sites/<hash>/crawl-previous.json` | `crawl.ts` | the crawl that the last `reset` replaced, same records as `crawl.json`, kept for before/after comparison |
 | `sites/<hash>/crawl-state.json` | `crawl.ts:423` | resumable crawl frontier + parsed robots rules + origins |
 | `sites/<hash>/snapshots/<YYYY-MM-DD>.json` | `snapshot.ts:78-81` | health score/grade, GSC metrics (28-day clicks/impressions, indexed/not-indexed), issue findings |
 
