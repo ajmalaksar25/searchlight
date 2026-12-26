@@ -29,10 +29,16 @@ Build-time only: `typescript`, `@types/node`.
 
 ---
 
-## 2. Install (from source)
+## 2. Install
 
-There is no published npm package yet, so install from a clone. The `npm`/`npx` path in the
-examples below is the intended future distribution — until then, build locally.
+From npm, there is nothing to build:
+
+```bash
+npm install -g @ajmalaksar/searchlight   # then: searchlight <command>
+npx -y @ajmalaksar/searchlight <command> # or run it without installing
+```
+
+From source:
 
 ```bash
 git clone https://github.com/ajmalaksar25/searchlight.git
@@ -53,8 +59,7 @@ searchlight <command>
 ```
 
 Throughout this doc, `searchlight <command>` and `node dist/index.js <command>` are
-interchangeable. Once the package is published, the same commands become
-`npx -y @ajmalaksar/searchlight <command>`.
+interchangeable.
 
 ---
 
@@ -137,13 +142,11 @@ flags you used at login.
 
 ### Claude Code
 
-Available once published to npm:
-
 ```bash
 claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup
 ```
 
-From a source build today, point it at your compiled entry:
+From a source build, point it at your compiled entry:
 
 ```bash
 claude mcp add searchlight -e SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/client_secret.json \
@@ -151,8 +154,6 @@ claude mcp add searchlight -e SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/cl
 ```
 
 ### Generic MCP client (config JSON)
-
-Available once published to npm:
 
 ```json
 {

@@ -49,18 +49,9 @@ manual baseline for a skilled developer. The full annotated run is on the
 
 ## Quickstart
 
-Needs Node.js 20.18.1 or later. Searchlight is not on npm yet, so run it from a checkout.
+Needs Node.js 20.18.1 or later.
 
-**1. Get the code and build it:**
-
-```bash
-git clone https://github.com/ajmalaksar25/searchlight.git
-cd searchlight
-npm install
-npm run build
-```
-
-**2. Create a Google sign-in client** (once; a checkout has no bundled one). In the
+**1. Create a Google sign-in client** (once). In the
 [Google Cloud console](https://console.cloud.google.com/), pick a project and:
 
 - enable the *Google Search Console API*, *Google Analytics Data API* and *Google Analytics Admin
@@ -72,17 +63,16 @@ npm run build
 export SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/client_secret.json
 ```
 
-**3. Sign in with Google** (Search Console and Analytics; the token is stored only on your machine):
+**2. Sign in with Google** (Search Console and Analytics; the token is stored only on your machine):
 
 ```bash
-node dist/index.js login --setup
+npx -y @ajmalaksar/searchlight login --setup
 ```
 
-**4. Add it to your MCP client.** The server needs the same credentials file. Claude Code, from
-the `searchlight` folder:
+**3. Add it to your MCP client.** The server needs the same credentials file. Claude Code:
 
 ```bash
-claude mcp add searchlight -s user -e SEARCHLIGHT_OAUTH_CREDENTIALS="$SEARCHLIGHT_OAUTH_CREDENTIALS" -- node "$PWD/dist/index.js" serve --setup
+claude mcp add searchlight -s user -e SEARCHLIGHT_OAUTH_CREDENTIALS="$SEARCHLIGHT_OAUTH_CREDENTIALS" -- npx -y @ajmalaksar/searchlight serve --setup
 ```
 
 Or, in a generic client config:
@@ -91,8 +81,8 @@ Or, in a generic client config:
 {
   "mcpServers": {
     "searchlight": {
-      "command": "node",
-      "args": ["/absolute/path/to/searchlight/dist/index.js", "serve", "--setup"],
+      "command": "npx",
+      "args": ["-y", "@ajmalaksar/searchlight", "serve", "--setup"],
       "env": { "SEARCHLIGHT_OAUTH_CREDENTIALS": "/absolute/path/to/client_secret.json" }
     }
   }
@@ -101,22 +91,18 @@ Or, in a generic client config:
 
 Leave out `--setup` in both steps for read-only access.
 
-**5. Install the `/searchlight` skill** so your agent runs the whole loop with one command:
+**4. Install the `/searchlight` skill** so your agent runs the whole loop with one command:
 
 ```bash
-node dist/index.js skill install
+npx -y @ajmalaksar/searchlight skill install
 ```
 
-**6. Ask:**
+**5. Ask:**
 
 ```text
 /searchlight audit zawaaj.in
 ```
 
-> **Once published to npm**, steps 1 and 4 become
-> `claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup`, and
-> `node dist/index.js <command>` becomes `npx -y @ajmalaksar/searchlight <command>`.
->
 > Renamed from `gsc-mcp`: the legacy `~/.gsc-mcp` directory and `GSC_*` environment variables
 > still resolve, so an existing install keeps working without re-authenticating.
 
@@ -178,7 +164,8 @@ you start a setup action. Open source and MIT licensed. See the [Privacy Policy]
 
 ## CLI
 
-From a checkout, `searchlight` is `node dist/index.js` (or run `npm install -g .` once).
+Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/searchlight` in place of
+`searchlight`. From a checkout, it is `node dist/index.js`.
 
 ```
 searchlight login            Sign in with Google (opens a browser)

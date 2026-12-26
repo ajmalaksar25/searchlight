@@ -1,0 +1,36 @@
+name: Publish to npm
+
+# npm trusts this workflow, so there is no token to store or renew. Set up once with:
+#   npm trust github @ajmalaksar/searchlight --repo ajmalaksar25/searchlight --file publish.yml --allow-publish
+# To release: merge a version bump, then push its tag (v0.1.1).
+# The package has no bundled Google client: bundled-client.json is not in the repository.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the GitHub release
+      id-token: write # how npm recognises this workflow
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+      - run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm ci
+      - run: npm test
+      - run: node scripts/check-package.mjs
+      - run: npm publish
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
