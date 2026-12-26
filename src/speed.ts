@@ -49,7 +49,7 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
   const key = pagespeedApiKey();
   if (!key) {
     throw new Error(
-      "No PageSpeed key configured. Set GSC_PAGESPEED_API_KEY (or run `npm run keys:sync` after adding it to .env)."
+      "No PageSpeed key configured. Set SEARCHLIGHT_PAGESPEED_API_KEY (or run `npm run keys:sync` after adding it to .env)."
     );
   }
   const endpoint =
