@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "./diagnose.js";
-import { loadCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
+import { crawlStatus, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { normKey } from "./util/web.js";
 
 /**
@@ -81,13 +81,14 @@ export function siteAudit(siteUrl: string): SiteAudit {
   return analyzeCrawl(siteUrl, loadCrawl(siteUrl)).audit;
 }
 
-/** Every page affected by one rule (a finding id), from `offset` on. */
-export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAudit {
-  const cache = loadCrawl(siteUrl);
-  const { rules } = analyzeCrawl(siteUrl, cache);
+function findRule(rules: Map<string, Rule>, rule: string): Rule {
   const hit = rules.get(rule);
   if (!hit) throw new Error(`Unknown rule "${rule}". Valid rules: ${[...rules.keys()].join(", ")}.`);
+  return hit;
+}
 
+/** One page of affected records, each with its detail and the pages linking to it. */
+function pageRows(cache: CrawlCache, records: CrawlRecord[], detail: Rule["detail"], offset: number) {
   // Exact URLs, not normKey: a page linking to /blog does not link to the /blog/ that redirects to it.
   const linkers = new Map<string, string[]>();
   const redirects = new Map<string, string[]>();
@@ -99,30 +100,85 @@ export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAu
 
   const pages: AffectedPage[] = [];
   let links = 0;
-  for (const r of hit.records.slice(offset)) {
+  for (const r of records.slice(offset)) {
     const redirectedFrom = redirects.get(r.url);
     const linkedFrom = [...new Set([r.url, ...(redirectedFrom ?? [])].flatMap((u) => linkers.get(u) ?? []))];
     if (pages.length === PAGE_ROWS || (pages.length > 0 && links + linkedFrom.length > PAGE_LINKS)) break;
     links += linkedFrom.length;
-    pages.push({ url: r.url, ...hit.detail?.(r), ...(redirectedFrom && { redirectedFrom }), linkedFrom });
+    pages.push({ url: r.url, ...detail?.(r), ...(redirectedFrom && { redirectedFrom }), linkedFrom });
   }
 
-  const total = hit.records.length;
   const end = offset + pages.length;
+  return { total: records.length, offset, nextOffset: end < records.length ? end : undefined, pages };
+}
+
+/** Every page affected by one rule (a finding id), from `offset` on. */
+export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAudit {
+  const cache = loadCrawl(siteUrl);
+  const hit = findRule(analyzeCrawl(siteUrl, cache).rules, rule);
   const { severity, title, why, whatToDo } = hit.finding ?? {};
-  return {
-    siteUrl,
-    rule,
-    severity,
-    title,
-    why,
-    whatToDo,
-    total,
-    offset,
-    nextOffset: end < total ? end : undefined,
-    pages,
-    note: Object.keys(cache).length === 0 ? NO_CRAWL : total === 0 ? "No crawled page is affected by this rule." : undefined,
+  const rows = pageRows(cache, hit.records, hit.detail, offset);
+  const note = Object.keys(cache).length === 0 ? NO_CRAWL : rows.total === 0 ? "No crawled page is affected by this rule." : undefined;
+  return { siteUrl, rule, severity, title, why, whatToDo, ...rows, note };
+}
+
+/**
+ * Before and after: the latest crawl against the one a reset replaced. Without
+ * `rule`, counts per rule; with it, the pages, each marked with what changed.
+ */
+export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
+  const previous = loadPreviousCrawl(siteUrl);
+  const cache = loadCrawl(siteUrl);
+  const after = analyzeCrawl(siteUrl, cache);
+  if (rule) findRule(after.rules, rule);
+  if (!previous) {
+    return { siteUrl, note: "Nothing to compare yet. Fix things, run crawl_site with reset: true, then compare: the replaced crawl is kept." };
+  }
+  const before = analyzeCrawl(siteUrl, previous.records);
+  const latest = crawlStatus(siteUrl);
+
+  const changes = (id: string) => {
+    const was = new Set(before.rules.get(id)!.records.map((r) => r.url));
+    const now = after.rules.get(id)!.records;
+    const nowUrls = new Set(now.map((r) => r.url));
+    const gone = before.rules.get(id)!.records.filter((r) => !nowUrls.has(r.url));
+    // Until the new crawl finishes, a page it has not visited is unknown, not fixed.
+    const visited = (r: CrawlRecord) => latest.done || r.url in cache;
+    return {
+      stillOpen: now.filter((r) => was.has(r.url)), // the order rows are listed in: open ones first
+      new: now.filter((r) => !was.has(r.url)),
+      fixed: gone.filter(visited),
+      notRecrawled: gone.filter((r) => !visited(r)),
+    };
   };
+
+  const notes = [
+    latest.done ? "" : "The new crawl is not finished: run crawl_site (without reset) until done.",
+    previous.done ? "" : "The earlier crawl was not finished, so some 'new' pages may just not have been visited then.",
+  ].filter(Boolean);
+  const head = {
+    siteUrl,
+    before: { crawledAt: previous.crawledAt, pages: before.audit.crawledPages, score: before.audit.score, grade: before.audit.grade },
+    after: { crawledAt: latest.crawledAt, pages: after.audit.crawledPages, score: after.audit.score, grade: after.audit.grade },
+    note: notes.join(" ") || undefined,
+  };
+
+  if (!rule) {
+    const rules = [...after.rules.keys()].flatMap((id) => {
+      const c = changes(id);
+      const counts = { rule: id, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length };
+      const open = c.notRecrawled.length;
+      return counts.fixed + counts.new + counts.stillOpen + open ? [open ? { ...counts, notRecrawled: open } : counts] : [];
+    });
+    return { ...head, rules, hint: "For the pages behind a count, call site_audit with compare: true and that rule." };
+  }
+
+  const c = changes(rule);
+  const change = new Map<CrawlRecord, string>(Object.entries(c).flatMap(([name, recs]) => recs.map((r) => [r, name] as const)));
+  const detail = after.rules.get(rule)!.detail;
+  const open = (r: CrawlRecord) => change.get(r) === "new" || change.get(r) === "stillOpen";
+  const rows = pageRows(cache, [...change.keys()], (r) => ({ change: change.get(r), ...(open(r) ? detail?.(r) : {}) }), offset);
+  return { ...head, rule, ...rows };
 }
 
 function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; rules: Map<string, Rule> } {

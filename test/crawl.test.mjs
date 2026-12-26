@@ -4,7 +4,7 @@ import http from "node:http";
 import "../test-support/fake-google.cjs";
 
 const { crawlSite, loadCrawl, parseRobots } = await import("../dist/crawl.js");
-const { siteAudit, siteAuditRule } = await import("../dist/siteaudit.js");
+const { siteAudit, siteAuditRule, siteAuditCompare } = await import("../dist/siteaudit.js");
 const { siteAuditReport } = await import("../dist/report.js");
 const { analyzeHtml } = await import("../dist/audit.js");
 const { extractLocs, robotsBlocks, robotsMatchLen } = await import("../dist/util/web.js");
@@ -265,4 +265,31 @@ test("a crawl saved before these rules existed is not reported as missing everyt
   const url = "https://old.test/";
   writeSiteJson(url, "crawl.json", { [url]: { url, finalUrl: url, status: 200, contentType: "text/html", title: "Old", redirectChain: [], internalLinks: [], hreflang: [], schemaInvalid: 0 } });
   assert.deepEqual(ids(siteAudit(url)).filter((id) => /^(meta|h1|img):/.test(id)), []);
+});
+
+test("comparing two crawls gives fixed, new and still-open pages per rule", async () => {
+  const pages = { "/": '<a href="/a">a</a><a href="/gone">g</a><a href="/still">s</a>', "/a": "<title>A</title>" };
+  const url = await site(pages);
+  await crawlSite(url);
+  assert.match(siteAuditCompare(url).note, /reset: true/);
+
+  pages["/gone"] = "back";
+  pages["/a"] = '<title>A</title><a href="/broke">b</a>';
+  await crawlSite(url, { reset: true });
+  const all = siteAuditCompare(url);
+  assert.deepEqual(all.rules.find((r) => r.rule === "status:4xx"), { rule: "status:4xx", fixed: 1, new: 1, stillOpen: 1 });
+  const rows = siteAuditCompare(url, "status:4xx").pages.map((p) => [p.change, p.url.slice(url.length), p.status, p.linkedFrom.length]);
+  assert.deepEqual(rows.sort(), [["fixed", "gone", undefined, 1], ["new", "broke", 404, 1], ["stillOpen", "still", 404, 1]]);
+});
+
+test("a half-done new crawl neither calls unvisited pages fixed nor replaces the finished one", async () => {
+  const url = await site({ "/": '<a href="/gone">g</a>' });
+  await crawlSite(url);
+  await crawlSite(url, { reset: true, maxPages: 1 });
+  await crawlSite(url, { reset: true, maxPages: 1 });
+  const cmp = siteAuditCompare(url);
+  assert.deepEqual(cmp.rules.find((r) => r.rule === "status:4xx"), { rule: "status:4xx", fixed: 0, new: 0, stillOpen: 0, notRecrawled: 1 });
+  assert.match(cmp.note, /not finished/);
+  await crawlSite(url);
+  assert.equal(siteAuditCompare(url, "status:4xx").pages[0].change, "stillOpen");
 });

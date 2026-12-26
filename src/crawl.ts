@@ -342,6 +342,30 @@ export function loadCrawl(siteUrl: string): CrawlCache {
   return readSiteJson<CrawlCache>(siteUrl, "crawl.json", {});
 }
 
+/** When the latest crawl last ran, and whether it visited everything it found. */
+export function crawlStatus(siteUrl: string): { crawledAt?: string; done: boolean } {
+  const state = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null);
+  return { crawledAt: state?.lastRunAt, done: !!state?.done && state.frontier.length === 0 };
+}
+
+export interface PreviousCrawl {
+  crawledAt?: string;
+  done: boolean;
+  records: CrawlCache;
+}
+
+export function loadPreviousCrawl(siteUrl: string): PreviousCrawl | null {
+  return readSiteJson<PreviousCrawl | null>(siteUrl, "crawl-previous.json", null);
+}
+
+/** Keep the crawl a reset is about to replace, to compare against. A half-done one never replaces a finished one. */
+function keepPrevious(siteUrl: string): void {
+  const records = loadCrawl(siteUrl);
+  const status = crawlStatus(siteUrl);
+  if (Object.keys(records).length === 0 || (!status.done && loadPreviousCrawl(siteUrl)?.done)) return;
+  writeSiteJson(siteUrl, "crawl-previous.json", { ...status, records });
+}
+
 export interface CrawlProgress {
   siteUrl: string;
   seededThisRun: boolean;
@@ -449,6 +473,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
   state.done = state.frontier.length === 0 || capped;
   state.lastRunAt = new Date().toISOString();
+  if (opts.reset) keepPrevious(siteUrl);
   writeSiteJson(siteUrl, "crawl.json", cache);
   writeSiteJson(siteUrl, "crawl-state.json", state);
 
