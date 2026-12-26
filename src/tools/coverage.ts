@@ -38,7 +38,7 @@ export const register: ToolModule = (server, ctx) => {
         const candidates = readSiteJson<string[]>(resolved, "candidates.json", []);
         const meta = readSiteJson<Record<string, string>>(resolved, "meta.json", {});
         const { totals, buckets } = bucketCoverage(cache);
-        const pending = Math.max(0, candidates.length - totals.totalInspected);
+        const pending = candidates.filter((u) => !cache[u]).length;
         if (totals.totalInspected === 0) {
           return ok({
             siteUrl: resolved,

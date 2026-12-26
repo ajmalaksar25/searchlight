@@ -3,7 +3,7 @@ import { ok, fail } from "../util/result.js";
 import {
   runSearchAnalytics,
   rowsToObjects,
-  daysAgo,
+  lastDays,
   DIMENSIONS,
   FILTER_OPERATORS,
   type AnalyticsRow,
@@ -32,7 +32,7 @@ export const register: ToolModule = (server, ctx) => {
           .max(480)
           .optional()
           .describe("Convenience lookback: sets the date range to the last N days. Ignored if startDate is given."),
-        startDate: z.string().optional().describe("YYYY-MM-DD. Defaults to 28 days ago."),
+        startDate: z.string().optional().describe("YYYY-MM-DD. Defaults to a 28-day window."),
         endDate: z
           .string()
           .optional()
@@ -69,8 +69,8 @@ export const register: ToolModule = (server, ctx) => {
         const { siteUrl } = ctx.resolveSite(args.siteUrl);
         let dims = (args.dimensions as string[]) ?? [];
         if (dims.length === 0 && args.preset) dims = args.preset === "top_pages" ? ["page"] : ["query"];
-        const startDate = args.startDate ?? (args.days ? daysAgo(args.days + 2) : undefined);
-        const endDate = args.endDate ?? (args.days ? daysAgo(2) : undefined);
+        const startDate = args.startDate ?? (args.days ? lastDays(args.days).startDate : undefined);
+        const endDate = args.endDate ?? (args.days ? lastDays(args.days).endDate : undefined);
         const data = await runSearchAnalytics({
           siteUrl,
           startDate,

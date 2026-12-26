@@ -3,24 +3,25 @@ import { getAuthClient } from "./auth.js";
 import { round } from "./util/result.js";
 
 /**
- * Lazily build (and cache) an authorized Search Console v1 client.
- * The auth client type derives from googleapis itself (see auth.ts), so it
+ * An authorized Search Console v1 client. The auth client type derives from googleapis itself (see auth.ts), so it
  * assigns cleanly here without a google-auth-library version clash.
  */
-let cached: searchconsole_v1.Searchconsole | null = null;
-
 export async function gscClient(): Promise<searchconsole_v1.Searchconsole> {
-  if (cached) return cached;
   const auth = await getAuthClient();
-  cached = google.searchconsole({ version: "v1", auth });
-  return cached;
+  return google.searchconsole({ version: "v1", auth });
 }
 
-/** YYYY-MM-DD for `n` days before today (UTC). */
+/** YYYY-MM-DD for `n` days before today in Pacific time, the zone Search Console dates use. */
 export function daysAgo(n: number): string {
-  const d = new Date();
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Los_Angeles" });
+  const d = new Date(`${today}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - n);
   return d.toISOString().slice(0, 10);
+}
+
+/** The last `n` days Search Console has data for (it lags ~2 days), both ends included. */
+export function lastDays(n: number): { startDate: string; endDate: string } {
+  return { startDate: daysAgo(n + 1), endDate: daysAgo(2) };
 }
 
 export interface AnalyticsRow {
@@ -94,7 +95,7 @@ export async function runSearchAnalytics(
   const gsc = await gscClient();
   const dimensions = args.dimensions ?? [];
   const requestBody: searchconsole_v1.Schema$SearchAnalyticsQueryRequest = {
-    startDate: args.startDate ?? daysAgo(28),
+    startDate: args.startDate ?? daysAgo(29),
     endDate: args.endDate ?? daysAgo(2),
     dimensions,
     rowLimit: args.rowLimit ?? 1000,
@@ -117,6 +118,18 @@ export async function runSearchAnalytics(
   }
   const res = await gsc.searchanalytics.query({ siteUrl: args.siteUrl, requestBody });
   return res.data;
+}
+
+const MAX_ROWS = 25000; // the most Search Console returns per request
+
+/** Every row of a query, read page by page. */
+export async function allSearchRows(args: Omit<SearchAnalyticsArgs, "rowLimit" | "startRow">): Promise<AnalyticsRow[]> {
+  const rows: AnalyticsRow[] = [];
+  for (;;) {
+    const page = (await runSearchAnalytics({ ...args, rowLimit: MAX_ROWS, startRow: rows.length })).rows ?? [];
+    rows.push(...page);
+    if (page.length < MAX_ROWS) return rows;
+  }
 }
 
 export { round };

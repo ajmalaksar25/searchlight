@@ -12,7 +12,10 @@ export function ok(data: unknown): ToolResult {
 
 /** Error result. Always a human-readable message prefixed `Error:`, never a stack trace. */
 export function fail(e: unknown): ToolResult {
-  const msg = e instanceof Error ? e.message : String(e);
+  let msg = e instanceof Error ? e.message : String(e);
+  if (msg.includes("invalid_grant")) {
+    msg = "Your Google sign-in expired or was revoked. Run `searchlight login`, or ask me to log you in (the auth_login tool).";
+  }
   return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
 }
 
