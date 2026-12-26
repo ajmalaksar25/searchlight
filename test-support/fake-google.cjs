@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const childProcess = require("node:child_process");
 const { EventEmitter } = require("node:events");
-const { google } = require("googleapis");
+const { auth } = require("@googleapis/searchconsole"); // every @googleapis package shares this client
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "searchlight-test-"));
 process.env.SEARCHLIGHT_HOME = home;
@@ -16,7 +16,7 @@ const signIn = (token = { access_token: "a", refresh_token: "r" }) =>
 
 // Every Google API call goes through OAuth2.request; answer it with `state.api(url, body, client)`.
 const state = { api: () => ({}), opened: [] };
-google.auth.OAuth2.prototype.request = async function (opts) {
+auth.OAuth2.prototype.request = async function (opts) {
   const body = typeof opts.data === "string" ? JSON.parse(opts.data) : opts.data;
   return { data: (await state.api(String(opts.url), body, this)) ?? {}, status: 200, headers: {} };
 };

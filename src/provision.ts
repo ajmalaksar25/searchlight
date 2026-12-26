@@ -1,4 +1,3 @@
-import { google } from "googleapis";
 import { getAuthClient } from "./auth.js";
 import { gaAdmin } from "./ga.js";
 
@@ -10,12 +9,14 @@ import { gaAdmin } from "./ga.js";
  */
 async function siteVer() {
   const auth = await getAuthClient();
-  return google.siteVerification({ version: "v1", auth });
+  const { siteVerification } = await import("@googleapis/siteverification");
+  return siteVerification({ version: "v1", auth });
 }
 
 async function gtm() {
   const auth = await getAuthClient();
-  return google.tagmanager({ version: "v2", auth });
+  const { tagmanager } = await import("@googleapis/tagmanager");
+  return tagmanager({ version: "v2", auth });
 }
 
 export function gtagSnippet(measurementId: string): string {

@@ -1,6 +1,9 @@
-import * as cheerio from "cheerio";
+import { createRequire } from "node:module";
+import type { CheerioAPI } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
 import { FETCH_TIMEOUT_MS } from "./util/web.js";
+
+const require = createRequire(import.meta.url);
 
 /**
  * On-page audit: fetch a live URL and report fixable issues in the same
@@ -49,7 +52,7 @@ function detectAnalytics(html: string): { ga4: string | null; gtm: string | null
   return { ga4, gtm, universal };
 }
 
-function detectFramework(html: string, $: cheerio.CheerioAPI): string | null {
+function detectFramework(html: string, $: CheerioAPI): string | null {
   if (html.includes("__NEXT_DATA__") || html.includes("/_next/")) return "Next.js";
   if (html.includes("__NUXT__")) return "Nuxt";
   if (/<astro-island|data-astro-/i.test(html)) return "Astro";
@@ -122,7 +125,8 @@ export function analyzeHtml(
   html: string,
   opts: { url: string; status?: number; xRobotsTag?: string | null; robotsDisallowed?: boolean }
 ): PageSignals {
-  const $ = cheerio.load(html);
+  const { load } = require("cheerio") as typeof import("cheerio"); // loaded with the first page, not at start
+  const $ = load(html);
   const analytics = detectAnalytics(html);
   const framework = detectFramework(html, $);
   // A consent banner / CMP means analytics may be consent-gated (loads only after

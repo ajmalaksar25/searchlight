@@ -109,7 +109,7 @@ Data flows **one way into the report** and **everything reads the report**. Tool
 | Runtime | Node >= 20.18.1 | global `fetch` available; shebang entry; `npx`-runnable |
 | MCP | `@modelcontextprotocol/sdk` (latest 1.x), `McpServer` + `registerTool` | stdio transport |
 | MCP UI (later) | **MCP Apps** UI resources (`mcp-ui` conventions) | in-client widgets; prebuilt HTML/JS |
-| Google API | `googleapis` (latest), `google.searchconsole({ version: "v1" })` | brings in `google-auth-library` |
+| Google API | one `@googleapis/*` package per API, loaded on first use: `searchconsole({ version: "v1" })` | brings in `google-auth-library` |
 | Page speed | PageSpeed Insights REST API + CrUX API | plain `fetch` + API key; no OAuth |
 | HTML parsing | `cheerio` | parse audited pages; extract meta/OG/JSON-LD/headings/links/alt |
 | Schema | `zod` | tool input shapes |

@@ -1,14 +1,15 @@
-import { google, searchconsole_v1 } from "googleapis";
+import type { searchconsole_v1 } from "@googleapis/searchconsole";
 import { getAuthClient } from "./auth.js";
 import { round } from "./util/result.js";
 
 /**
- * An authorized Search Console v1 client. The auth client type derives from googleapis itself (see auth.ts), so it
+ * An authorized Search Console v1 client. The auth client type derives from the same package (see auth.ts), so it
  * assigns cleanly here without a google-auth-library version clash.
  */
 export async function gscClient(): Promise<searchconsole_v1.Searchconsole> {
   const auth = await getAuthClient();
-  return google.searchconsole({ version: "v1", auth });
+  const { searchconsole } = await import("@googleapis/searchconsole");
+  return searchconsole({ version: "v1", auth });
 }
 
 /** YYYY-MM-DD for `n` days before today in Pacific time, the zone Search Console dates use. */

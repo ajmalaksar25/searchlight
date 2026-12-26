@@ -20,7 +20,7 @@ Codex, or any MCP client), plus running the CLI headless for scheduled jobs.
 Runtime dependencies (installed for you by `npm install`):
 
 - `@modelcontextprotocol/sdk` — MCP server + stdio transport
-- `googleapis` — Search Console, Analytics, Site Verification, OAuth
+- `@googleapis/*` — Search Console, Analytics, Site Verification, OAuth
 - `cheerio` — HTML parsing for the live-site crawler
 - `open` — launches the browser for OAuth sign-in
 - `zod` — tool input schemas
