@@ -15,7 +15,7 @@ in your repository, deploys, and verifies the fix is live.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 &nbsp;[![Model Context Protocol](https://img.shields.io/badge/MCP-server-111?logo=anthropic)](https://modelcontextprotocol.io)
-&nbsp;![Node](https://img.shields.io/badge/node-%E2%89%A518-3c873a.svg)
+&nbsp;![Node](https://img.shields.io/badge/node-%E2%89%A520.18.1-3c873a.svg)
 
 </div>
 
@@ -49,10 +49,40 @@ manual baseline for a skilled developer. The full annotated run is on the
 
 ## Quickstart
 
-**1. Add it to your MCP client** (Claude Code shown; works in any MCP client):
+Needs Node.js 20.18.1 or later. Searchlight is not on npm yet, so run it from a checkout.
+
+**1. Get the code and build it:**
 
 ```bash
-claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup
+git clone https://github.com/ajmalaksar25/searchlight.git
+cd searchlight
+npm install
+npm run build
+```
+
+**2. Create a Google sign-in client** (once; a checkout has no bundled one). In the
+[Google Cloud console](https://console.cloud.google.com/), pick a project and:
+
+- enable the *Google Search Console API*, *Google Analytics Data API* and *Google Analytics Admin
+  API* (plus the *Site Verification API* for `--setup`);
+- set the OAuth consent screen to External and add yourself as a test user;
+- create an OAuth client of type **Desktop app** and download its JSON file.
+
+```bash
+export SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/client_secret.json
+```
+
+**3. Sign in with Google** (Search Console and Analytics; the token is stored only on your machine):
+
+```bash
+node dist/index.js login --setup
+```
+
+**4. Add it to your MCP client.** The server needs the same credentials file. Claude Code, from
+the `searchlight` folder:
+
+```bash
+claude mcp add searchlight -s user -e SEARCHLIGHT_OAUTH_CREDENTIALS="$SEARCHLIGHT_OAUTH_CREDENTIALS" -- node "$PWD/dist/index.js" serve --setup
 ```
 
 Or, in a generic client config:
@@ -60,34 +90,32 @@ Or, in a generic client config:
 ```json
 {
   "mcpServers": {
-    "searchlight": { "command": "npx", "args": ["-y", "@ajmalaksar/searchlight", "serve"] }
+    "searchlight": {
+      "command": "node",
+      "args": ["/absolute/path/to/searchlight/dist/index.js", "serve", "--setup"],
+      "env": { "SEARCHLIGHT_OAUTH_CREDENTIALS": "/absolute/path/to/client_secret.json" }
+    }
   }
 }
 ```
 
-**2. Sign in with Google** (one local OAuth sign-in for Search Console and Analytics; the token
-is stored only on your machine):
+Leave out `--setup` in both steps for read-only access.
+
+**5. Install the `/searchlight` skill** so your agent runs the whole loop with one command:
 
 ```bash
-npx -y @ajmalaksar/searchlight login --setup
+node dist/index.js skill install
 ```
 
-**3. Install the `/searchlight` skill** so your agent runs the whole loop with one command:
-
-```bash
-npx -y @ajmalaksar/searchlight skill install
-```
-
-**4. Ask:**
+**6. Ask:**
 
 ```text
 /searchlight audit zawaaj.in
 ```
 
-> First time on Google Cloud? The bundled client lets most users skip setup. To bring your own
-> (Tier 0), create a **Desktop app** OAuth client (enable the *Google Search Console API* and
-> *PageSpeed Insights API*, add yourself as a test user) and pass
-> `SEARCHLIGHT_OAUTH_CLIENT_ID` / `SEARCHLIGHT_OAUTH_CLIENT_SECRET` to `login`.
+> **Once published to npm**, steps 1 and 4 become
+> `claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup`, and
+> `node dist/index.js <command>` becomes `npx -y @ajmalaksar/searchlight <command>`.
 >
 > Renamed from `gsc-mcp`: the legacy `~/.gsc-mcp` directory and `GSC_*` environment variables
 > still resolve, so an existing install keeps working without re-authenticating.
@@ -145,6 +173,8 @@ you start a setup action. Open source and MIT licensed. See the [Privacy Policy]
 ---
 
 ## CLI
+
+From a checkout, `searchlight` is `node dist/index.js` (or run `npm install -g .` once).
 
 ```
 searchlight login            Sign in with Google (opens a browser)

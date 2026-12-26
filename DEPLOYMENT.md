@@ -11,12 +11,11 @@ Codex, or any MCP client), plus running the CLI headless for scheduled jobs.
 
 ## 1. Requirements
 
-- **Node.js ≥ 18** (declared in `engines`). Newer LTS versions are fine.
+- **Node.js ≥ 20.18.1** (declared in `engines`; `cheerio` and `open` need it).
 - **npm** (ships with Node) to install and build.
 - A **Google account** with access to the Search Console / Analytics properties you want to work on.
-- Optional: your **own PageSpeed Insights API key** if you would rather run Core Web Vitals
-  calls against your own project quota instead of the bundled key (the page-speed tools work
-  out of the box without one — see §6).
+- Optional: a **PageSpeed Insights API key** for the page-speed / Core Web Vitals tools. A source
+  checkout has no bundled key, so these tools need your own (see §6).
 
 Runtime dependencies (installed for you by `npm install`):
 
@@ -106,7 +105,8 @@ Login needs an OAuth **client** (separate from your user token). Resolution orde
 1. `SEARCHLIGHT_OAUTH_CLIENT_ID` + `SEARCHLIGHT_OAUTH_CLIENT_SECRET`
 2. `SEARCHLIGHT_OAUTH_CREDENTIALS` = path to a `client_secret.json` downloaded from Google Cloud
 3. `SEARCHLIGHT_BUNDLED_CLIENT_ID` + `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` (env-provided bundled client)
-4. A **bundled client** file shipped with the package (`bundled-client.json`)
+4. A **bundled client** file shipped with the package (`bundled-client.json`; not in the repository, so
+   a source checkout needs one of the options above)
 
 If none is present, `login` fails with a "Missing OAuth client credentials" error.
 
@@ -137,7 +137,7 @@ flags you used at login.
 
 ### Claude Code
 
-Once published (future path):
+Available once published to npm:
 
 ```bash
 claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup
@@ -146,12 +146,13 @@ claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup
 From a source build today, point it at your compiled entry:
 
 ```bash
-claude mcp add searchlight -- node /absolute/path/to/searchlight/dist/index.js serve --setup
+claude mcp add searchlight -e SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/client_secret.json \
+  -- node /absolute/path/to/searchlight/dist/index.js serve --setup
 ```
 
 ### Generic MCP client (config JSON)
 
-Published path:
+Available once published to npm:
 
 ```json
 {
@@ -171,7 +172,8 @@ Source build:
   "mcpServers": {
     "searchlight": {
       "command": "node",
-      "args": ["/absolute/path/to/searchlight/dist/index.js", "serve", "--setup"]
+      "args": ["/absolute/path/to/searchlight/dist/index.js", "serve", "--setup"],
+      "env": { "SEARCHLIGHT_OAUTH_CREDENTIALS": "/absolute/path/to/client_secret.json" }
     }
   }
 }
@@ -299,7 +301,7 @@ fallback, so pre-rename setups keep working):
 | `SEARCHLIGHT_OAUTH_CREDENTIALS` | Path to a downloaded `client_secret.json` (alternative to the two above) |
 | `SEARCHLIGHT_BUNDLED_CLIENT_ID` / `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` | Maintainer bundled client (usually left to `bundled-client.json`) |
 | `SEARCHLIGHT_DEFAULT_SITE` | Property used when a tool call omits `siteUrl` and no session site is set |
-| `SEARCHLIGHT_PAGESPEED_API_KEY` | PageSpeed Insights API key — overrides the bundled quota key so calls run against your own project quota (the page-speed / Core Web Vitals tools already work without it, using the bundled key) |
+| `SEARCHLIGHT_PAGESPEED_API_KEY` | PageSpeed Insights API key — overrides the bundled quota key so calls run against your own project quota (needed in a source checkout, which has no bundled key) |
 | `SEARCHLIGHT_CRUX_API_KEY` | CrUX API key (falls back to the PageSpeed key if unset) |
 | `SEARCHLIGHT_ENABLE_WRITE` | Same as `--write` |
 | `SEARCHLIGHT_ENABLE_SETUP` | Same as `--setup` |

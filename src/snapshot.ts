@@ -113,6 +113,9 @@ export interface MetricDelta {
   change: number; // to - from
 }
 
+/** Like MetricDelta, for numbers that are null when Search Console could not be read. */
+export type NullableDelta = { [K in keyof MetricDelta]: number | null };
+
 export interface ProgressReport {
   siteUrl: string;
   from: { date: string; capturedAt: string };
@@ -123,8 +126,8 @@ export interface ProgressReport {
     indexed: MetricDelta;
     notIndexed: MetricDelta;
     inspected: MetricDelta;
-    clicks28d: MetricDelta;
-    impressions28d: MetricDelta;
+    clicks28d: NullableDelta;
+    impressions28d: NullableDelta;
   };
   issues: {
     resolved: SnapshotFinding[]; // in baseline, gone now
@@ -135,6 +138,10 @@ export interface ProgressReport {
 
 function delta(from: number, to: number): MetricDelta {
   return { from, to, change: to - from };
+}
+
+function nullableDelta(from: number | null, to: number | null): NullableDelta {
+  return from === null || to === null ? { from, to, change: null } : delta(from, to);
 }
 
 /**
@@ -151,7 +158,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
 
   const scoreChange = to.healthScore - from.healthScore;
   const indexedChange = to.metrics.indexed - from.metrics.indexed;
-  const clicksChange = to.metrics.clicks28d - from.metrics.clicks28d;
+  const clicks = nullableDelta(from.metrics.clicks28d, to.metrics.clicks28d);
 
   const parts: string[] = [];
   if (scoreChange !== 0) {
@@ -162,7 +169,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (indexedChange !== 0) parts.push(`${indexedChange > 0 ? "+" : ""}${indexedChange} indexed pages`);
   if (resolved.length > 0) parts.push(`${resolved.length} issue${resolved.length > 1 ? "s" : ""} resolved`);
   if (newly.length > 0) parts.push(`${newly.length} new issue${newly.length > 1 ? "s" : ""}`);
-  if (clicksChange !== 0) parts.push(`${clicksChange > 0 ? "+" : ""}${clicksChange} clicks (28d)`);
+  if (clicks.change) parts.push(`${clicks.change > 0 ? "+" : ""}${clicks.change} clicks (28d)`);
 
   const headline =
     parts.length > 1 || scoreChange !== 0 || resolved.length || newly.length || indexedChange
@@ -179,8 +186,8 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
       indexed: delta(from.metrics.indexed, to.metrics.indexed),
       notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),
       inspected: delta(from.metrics.inspected, to.metrics.inspected),
-      clicks28d: delta(from.metrics.clicks28d, to.metrics.clicks28d),
-      impressions28d: delta(from.metrics.impressions28d, to.metrics.impressions28d),
+      clicks28d: clicks,
+      impressions28d: nullableDelta(from.metrics.impressions28d, to.metrics.impressions28d),
     },
     issues: { resolved, new: newly, persisting },
   };

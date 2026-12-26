@@ -60,9 +60,23 @@ export function loadConfig(): ConfigFile {
   }
 }
 
+/** Write JSON via a temp file + rename, so another running copy never reads half a file. */
+export function writeJson(file: string, data: unknown, mode = 0o666): void {
+  const json = JSON.stringify(data, null, 2);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, json, { mode });
+  try {
+    fs.renameSync(tmp, file);
+  } catch {
+    // Windows refuses the rename while another copy has the file open.
+    fs.writeFileSync(file, json, { mode });
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
 export function saveConfig(cfg: ConfigFile): void {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2));
+  writeJson(CONFIG_PATH, cfg);
 }
 
 /** The persisted default site: config.json wins, else the GSC_DEFAULT_SITE env var. */

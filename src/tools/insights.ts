@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { runSearchAnalytics, rowsToObjects, daysAgo, type AnalyticsRow } from "../gsc.js";
+import { runSearchAnalytics, allSearchRows, rowsToObjects, daysAgo, lastDays } from "../gsc.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 export const register: ToolModule = (server, ctx) => {
@@ -30,14 +30,12 @@ export const register: ToolModule = (server, ctx) => {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const dim = dimension ?? "query";
         const minImp = minImpressions ?? 50;
-        const data = await runSearchAnalytics({
+        const data = await allSearchRows({
           siteUrl: resolved,
-          startDate: daysAgo((days ?? 90) + 2),
-          endDate: daysAgo(2),
+          ...lastDays(days ?? 90),
           dimensions: [dim],
-          rowLimit: 25000,
         });
-        const rows = rowsToObjects([dim], data.rows as AnalyticsRow[]).filter(
+        const rows = rowsToObjects([dim], data).filter(
           (r) => (r.impressions as number) >= minImp
         );
         const scored = rows.map((r) => {
@@ -94,18 +92,23 @@ export const register: ToolModule = (server, ctx) => {
         const dim = dimension ?? "query";
         const n = days ?? 28;
         const top = limit ?? 10;
-        const curEnd = daysAgo(2);
-        const curStart = daysAgo(2 + n - 1);
+        const { startDate: curStart, endDate: curEnd } = lastDays(n);
         const prevEnd = daysAgo(2 + n);
         const prevStart = daysAgo(2 + n + n - 1);
 
-        const [cur, prev] = await Promise.all([
-          runSearchAnalytics({ siteUrl: resolved, startDate: curStart, endDate: curEnd, dimensions: [dim], rowLimit: 25000 }),
-          runSearchAnalytics({ siteUrl: resolved, startDate: prevStart, endDate: prevEnd, dimensions: [dim], rowLimit: 25000 }),
+        const curWindow = { siteUrl: resolved, startDate: curStart, endDate: curEnd };
+        const prevWindow = { siteUrl: resolved, startDate: prevStart, endDate: prevEnd };
+        // Totals need their own queries: Google leaves rare queries out of the per-query rows,
+        // and counts an impression once per page in the per-page rows.
+        const [cur, prev, curTotal, prevTotal] = await Promise.all([
+          allSearchRows({ ...curWindow, dimensions: [dim] }),
+          allSearchRows({ ...prevWindow, dimensions: [dim] }),
+          runSearchAnalytics(curWindow),
+          runSearchAnalytics(prevWindow),
         ]);
 
-        const curRows = rowsToObjects([dim], cur.rows as AnalyticsRow[]);
-        const prevRows = rowsToObjects([dim], prev.rows as AnalyticsRow[]);
+        const curRows = rowsToObjects([dim], cur);
+        const prevRows = rowsToObjects([dim], prev);
         const prevMap = new Map(prevRows.map((r) => [r[dim] as string, r]));
         const curMap = new Map(curRows.map((r) => [r[dim] as string, r]));
         const keys = new Set<string>([...prevMap.keys(), ...curMap.keys()]);
@@ -125,13 +128,11 @@ export const register: ToolModule = (server, ctx) => {
           };
         });
 
-        const sum = (rows: Record<string, unknown>[], field: string) =>
-          rows.reduce((acc, r) => acc + ((r[field] as number) ?? 0), 0);
-
-        const totals = {
-          clicks: { current: sum(curRows, "clicks"), previous: sum(prevRows, "clicks") },
-          impressions: { current: sum(curRows, "impressions"), previous: sum(prevRows, "impressions") },
-        };
+        const total = (field: "clicks" | "impressions") => ({
+          current: curTotal.rows?.[0]?.[field] ?? 0,
+          previous: prevTotal.rows?.[0]?.[field] ?? 0,
+        });
+        const totals = { clicks: total("clicks"), impressions: total("impressions") };
 
         return ok({
           siteUrl: resolved,

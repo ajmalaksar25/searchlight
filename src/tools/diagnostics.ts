@@ -7,11 +7,14 @@ import {
   setupEnabled,
   pageSpeedKeySet,
   setupState,
-  login,
+  startLogin,
   TOKEN_PATH,
 } from "../auth.js";
 import { defaultSite } from "../config.js";
 import type { ToolModule } from "./shared.js";
+
+/** Answer before the 60 s after which many MCP clients drop a tool call. */
+const LOGIN_WAIT_MS = 45_000;
 
 export const register: ToolModule = (server, ctx) => {
   server.registerTool(
@@ -48,13 +51,26 @@ export const register: ToolModule = (server, ctx) => {
       title: "Log in to Google Search Console",
       description:
         "Sign in to Google in the browser, right from here — no terminal needed. Opens the consent " +
-        "screen, captures the token on a localhost callback, and stores it. Use when auth_status says needs_login.",
+        "screen, captures the token on a localhost callback, and stores it. Use when auth_status says needs_login. " +
+        "If sign-in is still waiting, returns the link: show it to the user, and check auth_status once they are done.",
       inputSchema: {},
     },
     async () => {
       try {
-        const result = await login();
-        return ok(result);
+        const login = await startLogin();
+        login.server.unref(); // the server must still exit with its client
+        const waited = await Promise.race([
+          login.done,
+          new Promise<null>((resolve) => setTimeout(resolve, login.browserOpened ? LOGIN_WAIT_MS : 0, null).unref()),
+        ]);
+        return ok(
+          waited ?? {
+            ok: false,
+            status: "waiting_for_browser",
+            signInUrl: login.authUrl,
+            nextStep: "Open signInUrl in a browser on this computer and finish signing in, then call auth_status.",
+          }
+        );
       } catch (e) {
         return fail(e);
       }

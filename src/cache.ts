@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { siteDir } from "./config.js";
+import { siteDir, writeJson } from "./config.js";
 
 /**
  * Generic per-site cache IO + a daily quota ledger.
@@ -9,10 +9,6 @@ import { siteDir } from "./config.js";
  * files (candidates.json, coverage.json, quota.json, meta.json). The coverage
  * crawler (coverage.ts) is the main client.
  */
-function ensureDir(dir: string): void {
-  fs.mkdirSync(dir, { recursive: true });
-}
-
 export function readSiteJson<T>(siteUrl: string, file: string, fallback: T): T {
   try {
     return JSON.parse(fs.readFileSync(path.join(siteDir(siteUrl), file), "utf8")) as T;
@@ -22,9 +18,7 @@ export function readSiteJson<T>(siteUrl: string, file: string, fallback: T): T {
 }
 
 export function writeSiteJson(siteUrl: string, file: string, data: unknown): void {
-  const dir = siteDir(siteUrl);
-  ensureDir(dir);
-  fs.writeFileSync(path.join(dir, file), JSON.stringify(data, null, 2));
+  writeJson(path.join(siteDir(siteUrl), file), data);
 }
 
 function todayUTC(): string {

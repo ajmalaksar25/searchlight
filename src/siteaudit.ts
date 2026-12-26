@@ -79,8 +79,8 @@ export function siteAudit(siteUrl: string): SiteAudit {
     for (const link of r.internalLinks) {
       const raw = normKey(link, r.finalUrl);
       const k = redirectMap.get(raw) ?? raw;
-      inDegree.set(k, (inDegree.get(k) ?? 0) + 1);
       edges++;
+      if (k !== normKey(r.url)) inDegree.set(k, (inDegree.get(k) ?? 0) + 1); // a self-link doesn't un-orphan a page
     }
   }
   const mostLinked = [...inDegree.entries()]
@@ -88,9 +88,11 @@ export function siteAudit(siteUrl: string): SiteAudit {
     .sort((a, b) => b.inLinks - a.inLinks)
     .slice(0, 10);
 
+  const html200 = records.filter((r) => r.status === 200 && (r.contentType ?? "").includes("text/html"));
+
   // orphans: reachable 200 HTML pages nothing links to (excludes homepages at path "/")
-  const orphans = records.filter(
-    (r) => r.status === 200 && pathOf(r.url) !== "/" && (inDegree.get(normKey(r.url)) ?? 0) === 0
+  const orphans = html200.filter(
+    (r) => pathOf(r.url) !== "/" && (inDegree.get(normKey(r.url)) ?? 0) === 0
   );
 
   const findings: Finding[] = [];
@@ -162,7 +164,6 @@ export function siteAudit(siteUrl: string): SiteAudit {
   }
 
   // --- canonical health ---
-  const html200 = records.filter((r) => r.status === 200);
   const missingCanon = html200.filter((r) => !r.canonical);
   const hostProtoMismatch: CrawlRecord[] = [];
   const slashMismatch: CrawlRecord[] = [];

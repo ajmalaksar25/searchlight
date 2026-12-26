@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { runSearchAnalytics, daysAgo } from "../gsc.js";
+import { runSearchAnalytics, lastDays } from "../gsc.js";
 import { loadConfig, defaultSite, setDefaultSite } from "../config.js";
 import { buildDeepLink } from "../deeplinks.js";
 import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
@@ -117,12 +117,11 @@ export const register: ToolModule = (server, ctx) => {
         const sites = (res.data.siteEntry ?? [])
           .map((s) => s.siteUrl)
           .filter((u): u is string => Boolean(u));
-        const start = daysAgo((days ?? 28) + 2);
-        const end = daysAgo(2);
+        const window = lastDays(days ?? 28);
         const rows = await Promise.all(
           sites.map(async (siteUrl) => {
             try {
-              const data = await runSearchAnalytics({ siteUrl, startDate: start, endDate: end, rowLimit: 1 });
+              const data = await runSearchAnalytics({ siteUrl, ...window, rowLimit: 1 });
               const r = data.rows?.[0];
               return {
                 siteUrl,
@@ -138,7 +137,7 @@ export const register: ToolModule = (server, ctx) => {
           })
         );
         rows.sort((a, b) => ((b as { clicks?: number }).clicks ?? 0) - ((a as { clicks?: number }).clicks ?? 0));
-        return ok({ window: [start, end], sites: rows });
+        return ok({ window: [window.startDate, window.endDate], sites: rows });
       } catch (e) {
         return fail(e);
       }

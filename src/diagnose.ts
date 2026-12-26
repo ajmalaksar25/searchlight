@@ -1,7 +1,7 @@
-import { gscClient, runSearchAnalytics, daysAgo, rowsToObjects, type AnalyticsRow } from "./gsc.js";
+import { gscClient, runSearchAnalytics, lastDays, rowsToObjects, type AnalyticsRow } from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
-import { loadCrawl, parseRobots } from "./crawl.js";
-import { extractLocs, normKey, robotsBlocks, parseRobotsGroups } from "./util/web.js";
+import { addSitemap, loadCrawl, parseRobots } from "./crawl.js";
+import { FETCH_TIMEOUT_MS, normKey, robotsBlocks, parseRobotsGroups } from "./util/web.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
@@ -33,8 +33,8 @@ export interface Diagnosis {
     notIndexed: number;
     inspected: number;
     knownUrls: number;
-    clicks28d: number;
-    impressions28d: number;
+    clicks28d: number | null; // null = Search Console could not be read
+    impressions28d: number | null;
     topQueries: string[];
   };
   triage: {
@@ -125,7 +125,11 @@ interface Probe {
 
 async function probe(url: string): Promise<Probe> {
   try {
-    const res = await fetch(url, { redirect: "manual", headers: { "User-Agent": "searchlight" } });
+    const res = await fetch(url, {
+      redirect: "manual",
+      headers: { "User-Agent": "searchlight" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
     if (res.status >= 300 && res.status < 400) {
       return { status: res.status, location: res.headers.get("location") ?? undefined };
     }
@@ -187,19 +191,24 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   const hosts = candidateHosts(siteUrl);
   let sitemapOk = false;
   let sitemapRedirects = false;
-  const sitemapLocs: string[] = [];
+  const readableSitemaps: string[] = [];
   const robotsRules: Record<string, { disallow: string[]; allow: string[] }> = {};
   const robotsBodies: Record<string, string> = {};
   for (const host of hosts) {
-    const sm = await probe(`https://${host}/sitemap.xml`);
-    if (sm.status === 200 && (sm.locCount ?? 0) > 0) sitemapOk = true;
-    else if (sm.status >= 300 && sm.status < 400) sitemapRedirects = true;
-    if (sm.status === 200 && sm.body) sitemapLocs.push(...extractLocs(sm.body));
+    const sitemapUrls = new Set([`https://${host}/sitemap.xml`]);
     const rb = await probe(`https://${host}/robots.txt`);
     if (rb.status === 200 && rb.body) {
       const pr = parseRobots(rb.body);
       robotsRules[host] = { disallow: pr.disallow, allow: pr.allow };
       robotsBodies[host] = rb.body;
+      for (const u of pr.sitemaps) sitemapUrls.add(u);
+    }
+    for (const u of sitemapUrls) {
+      const sm = await probe(u);
+      if (sm.status === 200 && (sm.locCount ?? 0) > 0) {
+        sitemapOk = true;
+        readableSitemaps.push(u);
+      } else if (sm.status >= 300 && sm.status < 400) sitemapRedirects = true;
     }
     if ([400, 401, 403].includes(rb.status) || rb.status >= 500) {
       findings.push({
@@ -252,7 +261,9 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   const crawlRecs = Object.values(crawl);
   if (crawlRecs.length > 0) {
     const byKey = new Map(crawlRecs.map((r) => [normKey(r.url), r]));
-    const uniqSitemap = [...new Set(sitemapLocs)];
+    const sitemapPages = new Set<string>();
+    for (const u of readableSitemaps) await addSitemap(u, sitemapPages, () => true);
+    const uniqSitemap = [...sitemapPages];
     const blockedByRobots = (url: string): boolean => {
       let host: string, path: string;
       try {
@@ -394,26 +405,33 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   }
 
   // --- traffic ---
-  let clicks = 0;
-  let impressions = 0;
+  let clicks: number | null = null;
+  let impressions: number | null = null;
   let topQueries: string[] = [];
   try {
-    const tot = await runSearchAnalytics({ siteUrl, startDate: daysAgo(30), endDate: daysAgo(2), rowLimit: 1 });
+    const tot = await runSearchAnalytics({ siteUrl, ...lastDays(28), rowLimit: 1 });
     const t = tot.rows?.[0];
     clicks = t?.clicks ?? 0;
     impressions = t?.impressions ?? 0;
     const q = await runSearchAnalytics({
       siteUrl,
-      startDate: daysAgo(30),
-      endDate: daysAgo(2),
+      ...lastDays(28),
       dimensions: ["query"],
       rowLimit: 5,
     });
     topQueries = rowsToObjects(["query"], q.rows as AnalyticsRow[]).map((r) => String(r.query));
-  } catch {
-    /* ignore */
+  } catch (e) {
+    if (clicks === null)
+      findings.push({
+        id: "traffic:unavailable",
+        severity: "info",
+        title: "Search traffic could not be read",
+        why: "Search Console did not answer, so this report has no click or impression numbers.",
+        whatToDo: "Check auth_status, and that this Google account can open the property.",
+        technical: e instanceof Error ? e.message : String(e),
+      });
   }
-  if (impressions < 10) {
+  if (impressions !== null && impressions < 10) {
     findings.push({
       id: "traffic:low",
       severity: "info",

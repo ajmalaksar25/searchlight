@@ -1,0 +1,174 @@
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import "../test-support/fake-google.cjs";
+
+const { crawlSite, loadCrawl, parseRobots } = await import("../dist/crawl.js");
+const { siteAudit } = await import("../dist/siteaudit.js");
+const { analyzeHtml } = await import("../dist/audit.js");
+const { extractLocs, robotsBlocks, robotsMatchLen } = await import("../dist/util/web.js");
+const { writeSiteJson } = await import("../dist/cache.js");
+
+const realFetch = globalThis.fetch;
+const realTimeout = AbortSignal.timeout;
+const servers = [];
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  AbortSignal.timeout = realTimeout;
+  for (const s of servers.splice(0)) {
+    s.closeAllConnections();
+    s.close();
+  }
+});
+
+/** Local site: path -> html string, or (req, res) handler. Returns its base URL. */
+async function site(pages) {
+  const server = http.createServer((req, res) => {
+    const page = pages[req.url];
+    if (typeof page === "function") return page(req, res);
+    res.writeHead(page === undefined ? 404 : 200, { "content-type": "text/html" });
+    res.end(page ?? "missing");
+  });
+  servers.push(server);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return `http://127.0.0.1:${server.address().port}/`;
+}
+
+/** Replace fetch with url -> { status, body, headers }; unknown hosts fail like DNS does. */
+function fakeWeb(pages) {
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    const hosts = Object.keys(pages).map((u) => new URL(u).host);
+    if (!hosts.includes(new URL(url).host)) throw new TypeError("fetch failed");
+    const p = pages[url] ?? { status: 404 };
+    return new Response(p.body ?? "", { status: p.status ?? 200, headers: { "content-type": "text/html", ...p.headers } });
+  };
+  return requested;
+}
+const ids = (audit) => audit.findings.map((f) => f.id);
+
+test("a page whose JSON-LD is `null` does not abort the crawl", async () => {
+  const url = await site({ "/": '<script type="application/ld+json">null</script><a href="/b">b</a>', "/b": "b" });
+  const p = await crawlSite(url);
+  assert.equal(p.totalCrawled, 2);
+});
+
+test("a page that never finishes is recorded as an error and the crawl completes", { timeout: 20000 }, async () => {
+  AbortSignal.timeout = () => realTimeout.call(AbortSignal, 300);
+  const url = await site({
+    "/": '<a href="/slow">s</a>',
+    "/slow": (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.write("<p>");
+    },
+  });
+  const p = await crawlSite(url);
+  assert.equal(p.done, true);
+  assert.equal(loadCrawl(url)[url + "slow"].status, 0);
+});
+
+test("a linked PDF is not reported as a page without a canonical", async () => {
+  const url = await site({
+    "/": '<link rel="canonical" href="/"><title>Home</title><a href="/a.pdf">pdf</a>',
+    "/a.pdf": (_req, res) => res.writeHead(200, { "content-type": "application/pdf" }).end("%PDF"),
+  });
+  await crawlSite(url);
+  assert.ok(!ids(siteAudit(url)).includes("canonical:missing"));
+});
+
+test("a sitemap that lists the bare host does not create a duplicate homepage", async () => {
+  const pages = { "/": "<title>Home</title>" };
+  const url = await site(pages);
+  pages["/sitemap.xml"] = `<urlset><url><loc>${url.slice(0, -1)}</loc></url></urlset>`;
+  assert.equal((await crawlSite(url)).totalCrawled, 1);
+  assert.ok(!ids(siteAudit(url)).includes("dup:url-variants"));
+});
+
+test("a page whose only internal link is its own is still an orphan", async () => {
+  const pages = { "/": "home", "/lonely": '<a href="/lonely">permalink</a>' };
+  const url = await site(pages);
+  pages["/sitemap.xml"] = `<urlset><url><loc>${url}lonely</loc></url></urlset>`;
+  await crawlSite(url);
+  assert.deepEqual(siteAudit(url).graph.orphanSample, [url + "lonely"]);
+});
+
+test("a redirect that leaves the site is recorded but the other host is not requested", async () => {
+  let hits = 0;
+  const other = await site({ "/internal": (_req, res) => { hits++; res.end("secret"); } });
+  const url = await site({
+    "/": '<a href="/out">out</a>',
+    "/out": (_req, res) => res.writeHead(302, { location: other + "internal" }).end(),
+  });
+  await crawlSite(url);
+  assert.equal(hits, 0);
+  assert.equal(loadCrawl(url)[url + "out"].finalUrl, other + "internal");
+});
+
+test("a www/apex redirect loop is still detected on a URL-prefix property", async () => {
+  fakeWeb({
+    "https://loop.test/": { status: 301, headers: { location: "https://www.loop.test/" } },
+    "https://www.loop.test/": { status: 301, headers: { location: "https://loop.test/" } },
+  });
+  await crawlSite("https://loop.test/");
+  assert.ok(ids(siteAudit("https://loop.test/")).includes("redirect:loop"));
+});
+
+test("robots.txt of a subdomain reached by a link is obeyed", async () => {
+  const requested = fakeWeb({
+    "https://sub.test/": { body: '<a href="https://blog.sub.test/private/x">x</a>' },
+    "https://www.sub.test/": {},
+    "https://blog.sub.test/robots.txt": { body: "User-agent: *\nDisallow: /private/" },
+    "https://blog.sub.test/private/x": { body: "x" },
+  });
+  const p = await crawlSite("sc-domain:sub.test");
+  assert.equal(p.skippedByRobots, 1);
+  assert.ok(!requested.includes("https://blog.sub.test/private/x"));
+});
+
+test("a domain property without a www host gets no fetch error for it", async () => {
+  fakeWeb({ "https://nowww.test/": { body: "home" } });
+  assert.equal((await crawlSite("sc-domain:nowww.test")).errors, 0);
+});
+
+test("reaching the page limit ends the crawl instead of asking to run it again", async () => {
+  const url = "https://big.test/";
+  const cache = {};
+  for (let i = 0; i < 5000; i++) cache[`${url}${i}`] = { url: `${url}${i}`, status: 200, redirectChain: [] };
+  writeSiteJson(url, "crawl.json", cache);
+  writeSiteJson(url, "crawl-state.json", { seededAt: "x", done: false, robots: {}, origins: [], frontier: [{ url: url + "more", depth: 1 }] });
+  const p = await crawlSite(url);
+  assert.equal(p.done, true);
+  assert.doesNotMatch(p.note, /run crawl_site again/);
+});
+
+test("parseRobots applies rules shared by `*` and a named crawler", () => {
+  const r = parseRobots("User-agent: *\nUser-agent: Googlebot\nDisallow: /private\nSitemap: https://x.com/s.xml # main");
+  assert.deepEqual(r, { disallow: ["/private"], allow: [], sitemaps: ["https://x.com/s.xml"] });
+});
+
+test("robots rules: `$` anchors the last match, and wildcards count towards rule length", () => {
+  assert.ok(robotsMatchLen("/a.pdf/b.pdf", "/*.pdf$") >= 0);
+  assert.ok(robotsMatchLen("/a/b/", "/*/$") >= 0);
+  assert.equal(robotsMatchLen("/ab", "/a$"), -1);
+  // Google's own example: /page.htm with "allow: /page" and "disallow: /*.htm" is blocked.
+  assert.equal(robotsBlocks("/page.htm", ["/*.htm"], ["/page"]), true);
+});
+
+test("links resolve against <base href>", () => {
+  const sig = analyzeHtml('<base href="/"><a href="about">a</a>', { url: "https://x.com/blog/post" });
+  assert.deepEqual(sig.links, ["https://x.com/about"]);
+});
+
+test("noindex is read from `none`, uppercase names and the googlebot tag", () => {
+  const noindex = (html, xRobotsTag) => analyzeHtml(html, { url: "https://x.com/", xRobotsTag }).noindex;
+  assert.equal(noindex('<meta name="robots" content="none">'), true);
+  assert.equal(noindex('<meta name="ROBOTS" content="NOINDEX">'), true);
+  assert.equal(noindex('<meta name="robots" content="index"><meta name="googlebot" content="noindex">'), true);
+  assert.equal(noindex("", "none"), true);
+  assert.equal(noindex('<meta name="robots" content="index, max-image-preview:none">'), false);
+});
+
+test("extractLocs reads CDATA-wrapped URLs", () => {
+  assert.deepEqual(extractLocs("<loc><![CDATA[https://x.com/a]]></loc><loc> https://x.com/b </loc>"), ["https://x.com/a", "https://x.com/b"]);
+});

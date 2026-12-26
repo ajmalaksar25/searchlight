@@ -45,6 +45,7 @@ function handshake() {
           send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
         }
         if (m.id === 2) {
+          clearTimeout(timer);
           child.kill();
           resolve({ tools: (m.result?.tools ?? []).map((t) => t.name), nonJson });
         }
@@ -58,7 +59,7 @@ function handshake() {
       params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } },
     });
 
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       child.kill();
       reject(new Error("handshake timeout"));
     }, 25000);

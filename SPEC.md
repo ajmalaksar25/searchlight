@@ -106,7 +106,7 @@ Data flows **one way into the report** and **everything reads the report**. Tool
 | Concern | Choice | Notes |
 | --- | --- | --- |
 | Language | TypeScript (ES2022, Node16 module resolution) | `.js` extensions on relative imports |
-| Runtime | Node >= 18 | global `fetch` available; shebang entry; `npx`-runnable |
+| Runtime | Node >= 20.18.1 | global `fetch` available; shebang entry; `npx`-runnable |
 | MCP | `@modelcontextprotocol/sdk` (latest 1.x), `McpServer` + `registerTool` | stdio transport |
 | MCP UI (later) | **MCP Apps** UI resources (`mcp-ui` conventions) | in-client widgets; prebuilt HTML/JS |
 | Google API | `googleapis` (latest), `google.searchconsole({ version: "v1" })` | brings in `google-auth-library` |
@@ -394,7 +394,7 @@ All tools return `content: [{ type: "text", text }]`. On error, same shape with 
 
 ### Insight tools
 - **`find_opportunities`** — `{ siteUrl, dimension?=query, days?=90, minImpressions?=50, limit?=25 }`. Flags **striking distance** (avg position 5–20, score `impressions*(21-position)`) and **low CTR on page one** (`position<=10 && ctr<0.02 && impressions>=2*minImpressions`, `+impressions*5`). Returns ranked rows with `opportunityScore`, `reasons[]`, and a "what to do" note.
-- **`compare_periods`** — `{ siteUrl, dimension?=query, days?=28, limit?=10 }`. Last N vs preceding N days: `{ windows, totals, gainers[], losers[] }`. Two queries in parallel.
+- **`compare_periods`** — `{ siteUrl, dimension?=query, days?=28, limit?=10 }`. Last N vs preceding N days: `{ windows, totals, gainers[], losers[] }`. `totals` are site-wide (queried without a dimension), not the sum of the rows.
 
 ### Coverage / indexing (§7)
 - **`coverage_report`** — `{ siteUrl, state?, limit?=50, startRow?=0 }`. Bucketed summary from cache + freshness + quota status. Pass `state` (an exact `coverageState`) to drill into one bucket and list its URLs, paginated (absorbs the old `get_pages_in_bucket`).
@@ -493,7 +493,7 @@ searchlight/
 
 ## 17. Distribution and client config
 
-Target usage is `npx`. Claude Desktop / generic MCP client:
+Target usage is `npx`, **available once the package is published to npm**; until then run `node /absolute/path/to/searchlight/dist/index.js` from a checkout (see README). Claude Desktop / generic MCP client:
 ```json
 {
   "mcpServers": {
@@ -520,7 +520,7 @@ Confirm the final npm name/scope before publishing (`@ajmalaksar/searchlight` is
 
 - **Zero-config (Tier 1, once the hosted client is verified):** the same config block with an **empty `env`** — no OAuth vars, no PageSpeed key required. Install, then say "log me in."
 - **One-click for Claude Desktop (`.mcpb`):** ship an **MCP Bundle** so non-technical users **double-click to install** — no JSON, no terminal. `npm run build` also packs `searchlight.mcpb`.
-- **One-line for Claude Code:** `claude mcp add gsc -- npx -y @ajmalaksar/searchlight serve`, then tell Claude to log in.
+- **One-line for Claude Code (once published):** `claude mcp add gsc -- npx -y @ajmalaksar/searchlight serve`, then tell Claude to log in.
 - **"Tell Claude to install it":** the user pastes — *"Install the searchlight MCP server and sign me into Google Search Console."* Claude Code runs `claude mcp add`, calls `auth_login`, then `list_sites`. The onboarding skill (§14) handles anything missing.
 
 ---

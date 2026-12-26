@@ -1,6 +1,5 @@
 import { google, analyticsdata_v1beta, analyticsadmin_v1beta } from "googleapis";
 import { getAuthClient } from "./auth.js";
-import { daysAgo } from "./gsc.js";
 
 /**
  * Google Analytics 4 access — the analytics half of "one login, full analytics".
@@ -8,21 +7,14 @@ import { daysAgo } from "./gsc.js";
  * Data API (reporting) + Admin API (discover which GA4 properties the user owns).
  * See SPEC §22.2.
  */
-let dataCached: analyticsdata_v1beta.Analyticsdata | null = null;
-let adminCached: analyticsadmin_v1beta.Analyticsadmin | null = null;
-
 export async function gaData(): Promise<analyticsdata_v1beta.Analyticsdata> {
-  if (dataCached) return dataCached;
   const auth = await getAuthClient();
-  dataCached = google.analyticsdata({ version: "v1beta", auth });
-  return dataCached;
+  return google.analyticsdata({ version: "v1beta", auth });
 }
 
 export async function gaAdmin(): Promise<analyticsadmin_v1beta.Analyticsadmin> {
-  if (adminCached) return adminCached;
   const auth = await getAuthClient();
-  adminCached = google.analyticsadmin({ version: "v1beta", auth });
-  return adminCached;
+  return google.analyticsadmin({ version: "v1beta", auth });
 }
 
 /** Turn an Analytics API error into a friendly message (commonly: scope not granted). */
@@ -135,8 +127,10 @@ export async function runReport(
 ): Promise<{ rows: GaReportRow[]; totals: GaReportRow }> {
   const data = await gaData();
   const dims = opts.dimensions ?? [];
+  const days = opts.days ?? 28;
   const body: analyticsdata_v1beta.Schema$RunReportRequest = {
-    dateRanges: [{ startDate: daysAgo(opts.days ?? 28), endDate: "today" }],
+    // Relative dates are resolved in the property's own time zone; `today` counts as one of the days.
+    dateRanges: [{ startDate: days > 1 ? `${days - 1}daysAgo` : "today", endDate: "today" }],
     dimensions: dims.map((name) => ({ name })),
     metrics: opts.metrics.map((name) => ({ name })),
     limit: String(opts.limit ?? 100),

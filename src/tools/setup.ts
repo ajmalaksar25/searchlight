@@ -16,12 +16,12 @@ function siteToHttps(siteUrl: string): string {
 }
 
 function siteDomain(siteUrl: string): string {
-  if (siteUrl.startsWith("sc-domain:")) return siteUrl.slice("sc-domain:".length).toLowerCase();
-  try {
-    return new URL(siteUrl).host.toLowerCase();
-  } catch {
-    return siteUrl.toLowerCase();
-  }
+  const host = siteUrl.startsWith("sc-domain:")
+    ? siteUrl.slice("sc-domain:".length)
+    : URL.canParse(siteUrl)
+      ? new URL(siteUrl).host
+      : siteUrl;
+  return host.toLowerCase().replace(/^www\./, "");
 }
 
 export const register: ToolModule = (server, ctx) => {
@@ -45,7 +45,9 @@ export const register: ToolModule = (server, ctx) => {
         // GSC ownership: present in list_sites => owned/verified.
         const gsc = await ctx.gsc();
         const sites = await gsc.sites.list();
-        const gscVerified = (sites.data.siteEntry ?? []).some((s) => s.siteUrl === resolved);
+        const gscVerified = (sites.data.siteEntry ?? []).some(
+          (s) => s.siteUrl === resolved && s.permissionLevel !== "siteUnverifiedUser"
+        );
         if (!gscVerified) gaps.push("Site not verified in Search Console — add + verify it.");
 
         // GA4 property match (best-effort; needs analytics connected).

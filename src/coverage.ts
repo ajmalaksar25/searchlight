@@ -1,4 +1,4 @@
-import { gscClient, runSearchAnalytics, rowsToObjects, daysAgo, type AnalyticsRow } from "./gsc.js";
+import { gscClient, allSearchRows, daysAgo } from "./gsc.js";
 import { readSiteJson, writeSiteJson, quotaUsedToday, addQuota } from "./cache.js";
 import { fetchText, extractLocs } from "./util/web.js";
 
@@ -80,29 +80,27 @@ async function fetchSitemapUrls(
 export async function collectCandidates(siteUrl: string): Promise<string[]> {
   const gsc = await gscClient();
   const set = new Set<string>();
+  let sitemapError: unknown;
 
   try {
     const sm = await gsc.sitemaps.list({ siteUrl });
     for (const s of sm.data.sitemap ?? []) {
       if (s.path) await fetchSitemapUrls(s.path, 0, set);
     }
-  } catch {
-    /* no sitemaps or fetch failed — analytics still contributes */
+  } catch (e) {
+    sitemapError = e; // analytics still contributes
   }
 
   try {
-    const data = await runSearchAnalytics({
+    const rows = await allSearchRows({
       siteUrl,
       startDate: daysAgo(92),
       endDate: daysAgo(2),
       dimensions: ["page"],
-      rowLimit: 25000,
     });
-    for (const r of rowsToObjects(["page"], data.rows as AnalyticsRow[])) {
-      if (r.page) set.add(String(r.page));
-    }
-  } catch {
-    /* analytics failed — sitemaps still contribute */
+    for (const r of rows) if (r.keys?.[0]) set.add(r.keys[0]);
+  } catch (e) {
+    if (sitemapError) throw e; // nothing could be read, so don't call it up to date
   }
 
   return [...set].filter((u) => domainMatches(siteUrl, u));
