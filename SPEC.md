@@ -493,7 +493,7 @@ searchlight/
 
 ## 17. Distribution and client config
 
-Target usage is `npx`, **available once the package is published to npm**; until then run `node /absolute/path/to/searchlight/dist/index.js` from a checkout (see README). Claude Desktop / generic MCP client:
+Usage is `npx`, or `node /absolute/path/to/searchlight/dist/index.js` from a checkout (see README). Claude Desktop / generic MCP client:
 ```json
 {
   "mcpServers": {
@@ -514,13 +514,12 @@ That block is the **Tier 0 (bring-your-own)** example. Then either log in once f
 ```
 npx -y @ajmalaksar/searchlight login
 ```
-Confirm the final npm name/scope before publishing (`@ajmalaksar/searchlight` is a placeholder).
 
 ### 17.1 Low-friction install paths (the intended default experience)
 
 - **Zero-config (Tier 1, once the hosted client is verified):** the same config block with an **empty `env`** — no OAuth vars, no PageSpeed key required. Install, then say "log me in."
 - **One-click for Claude Desktop (`.mcpb`):** ship an **MCP Bundle** so non-technical users **double-click to install** — no JSON, no terminal. `npm run build` also packs `searchlight.mcpb`.
-- **One-line for Claude Code (once published):** `claude mcp add gsc -- npx -y @ajmalaksar/searchlight serve`, then tell Claude to log in.
+- **One-line for Claude Code:** `claude mcp add gsc -- npx -y @ajmalaksar/searchlight serve`, then tell Claude to log in.
 - **"Tell Claude to install it":** the user pastes — *"Install the searchlight MCP server and sign me into Google Search Console."* Claude Code runs `claude mcp add`, calls `auth_login`, then `list_sites`. The onboarding skill (§14) handles anything missing.
 
 ---
