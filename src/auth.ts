@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { URL } from "node:url";
 import fs from "node:fs";
 import { google } from "googleapis";
 import open from "open";
-import { CONFIG_DIR, TOKEN_PATH, env } from "./config.js";
+import { CONFIG_DIR, TOKEN_PATH, env, writeJson } from "./config.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
@@ -146,7 +147,6 @@ function newOAuthClient(redirectUri?: string): OAuth2Client {
 }
 
 function saveToken(tokens: Credentials): void {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
   let existing: Credentials = {};
   if (fs.existsSync(TOKEN_PATH)) {
     try {
@@ -156,21 +156,27 @@ function saveToken(tokens: Credentials): void {
     }
   }
   // Refresh responses often omit refresh_token; keep the original.
-  const merged = { ...existing, ...tokens };
-  fs.writeFileSync(TOKEN_PATH, JSON.stringify(merged, null, 2), { mode: 0o600 });
+  writeJson(TOKEN_PATH, { ...existing, ...tokens }, 0o600);
 }
 
-/** Returns an authorized OAuth2 client that auto-refreshes and persists tokens. */
+let cached: { token: string; client: OAuth2Client } | null = null;
+
+/**
+ * Returns an authorized OAuth2 client that auto-refreshes and persists tokens.
+ * Reused until token.json changes, so a new sign-in (here or in another copy) takes effect at once.
+ */
 export async function getAuthClient(): Promise<OAuth2Client> {
   if (!hasToken()) {
     throw new Error(
       "Not authenticated. Run `searchlight login`, or ask me to log you in (the auth_login tool)."
     );
   }
+  const token = fs.readFileSync(TOKEN_PATH, "utf8");
+  if (cached?.token === token) return cached.client;
   const client = newOAuthClient();
-  const tokens: Credentials = JSON.parse(fs.readFileSync(TOKEN_PATH, "utf8"));
-  client.setCredentials(tokens);
+  client.setCredentials(JSON.parse(token) as Credentials);
   client.on("tokens", (t) => saveToken(t));
+  cached = { token, client };
   return client;
 }
 
@@ -182,78 +188,108 @@ export interface LoginResult {
   warning?: string;
 }
 
+export interface PendingLogin {
+  authUrl: string;
+  browserOpened: boolean;
+  /** Settles when the user finishes (or declines) in the browser. */
+  done: Promise<LoginResult>;
+  /** The local callback server; unref() it when the wait must not keep the process alive. */
+  server: http.Server;
+}
+
+let pending: Promise<PendingLogin> | null = null;
+
 /**
- * Interactive browser login using a localhost loopback redirect.
- * Shared by the CLI `login` command and the in-conversation `auth_login` tool.
- * Logs go to stderr only (stdout is the MCP channel). Returns a summary.
+ * Start a browser sign-in using a localhost loopback redirect, or join the one
+ * already waiting. Logs go to stderr only (stdout is the MCP channel).
  */
-export async function login(): Promise<LoginResult> {
+export function startLogin(): Promise<PendingLogin> {
+  pending ??= beginLogin().catch((e) => {
+    pending = null;
+    throw e;
+  });
+  return pending;
+}
+
+async function beginLogin(): Promise<PendingLogin> {
+  loadClientCredentials(); // fail before opening a port
   const server = http.createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   const redirectUri = `http://127.0.0.1:${port}/callback`;
   const client = newOAuthClient(redirectUri);
+  const state = randomUUID(); // only our own sign-in may complete this callback
 
   const authUrl = client.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
     scope: scopes(),
+    state,
   });
 
   const codePromise = new Promise<string>((resolve, reject) => {
     server.on("request", (req, res) => {
-      try {
-        const u = new URL(req.url ?? "/", redirectUri);
-        if (u.pathname !== "/callback") {
-          res.statusCode = 404;
-          res.end();
-          return;
-        }
-        const code = u.searchParams.get("code");
-        const err = u.searchParams.get("error");
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        if (err || !code) {
-          res.end(`<h2>Authorization failed: ${err ?? "no code"}</h2><p>You can close this tab.</p>`);
-          reject(new Error(err ?? "No authorization code returned"));
-          return;
-        }
-        res.end("<h2>Searchlight connected &#10003;</h2><p>You can close this tab.</p>");
-        resolve(code);
-      } catch (e) {
-        reject(e as Error);
+      const u = new URL(req.url ?? "/", redirectUri);
+      if (u.pathname !== "/callback" || u.searchParams.get("state") !== state) {
+        res.statusCode = 404;
+        res.end();
+        return;
       }
+      const code = u.searchParams.get("code");
+      const err = u.searchParams.get("error");
+      // Settle once the page is delivered, because settling closes the server.
+      res.on("close", () => (code && !err ? resolve(code) : reject(new Error(err ?? "No authorization code returned"))));
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(
+        code && !err
+          ? "<h2>Searchlight connected &#10003;</h2><p>You can close this tab.</p>"
+          : `<h2>Authorization failed: ${err ?? "no code"}</h2><p>You can close this tab.</p>`
+      );
     });
   });
+
+  const done = codePromise.then((code) => finishLogin(client, code)).finally(() => {
+    pending = null;
+    server.close();
+    server.closeAllConnections();
+  });
+  done.catch(() => {}); // whoever awaits `done` still sees the error
 
   console.error("\nOpening your browser for Google sign-in...");
   console.error("If it does not open, paste this URL into your browser:\n");
   console.error(authUrl + "\n");
-  try {
-    await open(authUrl);
-  } catch {
-    /* URL already printed above */
-  }
+  const browserOpened = await open(authUrl).then(
+    () => true,
+    () => false
+  );
+  return { authUrl, browserOpened, done, server };
+}
 
-  const code = await codePromise;
+async function finishLogin(client: OAuth2Client, code: string): Promise<LoginResult> {
   const { tokens } = await client.getToken(code);
   saveToken(tokens);
-  server.close();
 
   const warning = tokens.refresh_token
     ? undefined
     : "Google did not return a refresh token. Remove this app's access at " +
       "https://myaccount.google.com/permissions and log in again.";
   if (warning) console.error("\nWarning: " + warning);
+  const granted = tokens.scope?.split(/\s+/) ?? scopes(); // the user may untick some on the consent screen
   console.error(`\n✓ Authenticated. Token stored at ${TOKEN_PATH}`);
-  console.error(`  Scopes granted (${scopes().length}): ${scopes().map((s) => s.split("/auth/")[1]).join(", ")}`);
+  console.error(`  Scopes granted (${granted.length}): ${granted.map((s) => s.split("/auth/")[1] ?? s).join(", ")}`);
 
   return {
     ok: true,
     tokenPath: TOKEN_PATH,
-    scope: scopes()[0],
+    scope: granted.join(" "),
     refreshToken: Boolean(tokens.refresh_token),
     warning,
   };
+}
+
+/** Sign in and wait for the user to finish (the CLI `login` command). */
+export async function login(): Promise<LoginResult> {
+  return (await startLogin()).done;
 }
 
 export function logout(): void {
