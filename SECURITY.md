@@ -187,7 +187,7 @@ no OAuth token — they are ordinary HTTP requests to your site:
   and exchanged directly with Google (`auth.ts:238`). The redirect never leaves
   your machine.
 - **The token is only ever sent to Google.** `token.json` is transmitted only to
-  Google's token endpoint by the `googleapis` client during refresh — never to
+  Google's token endpoint by the `@googleapis` client during refresh — never to
   any Searchlight-operated server, because there is none.
 
 ### Crawler behavior and safety limits

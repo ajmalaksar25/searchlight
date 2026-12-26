@@ -2,18 +2,18 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { URL } from "node:url";
 import fs from "node:fs";
-import { google } from "googleapis";
-import open from "open";
+import type { auth } from "@googleapis/searchconsole";
 import { CONFIG_DIR, TOKEN_PATH, env, writeJson } from "./config.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
- * OAuth types are derived from `googleapis` itself rather than imported from
+ * OAuth types are derived from the `@googleapis` packages rather than imported from
  * `google-auth-library`. Installing google-auth-library separately pulls a
- * second copy whose private fields differ from the one googleapis bundles,
- * which breaks assignment into `google.searchconsole({ auth })`.
+ * second copy whose private fields differ from the one they bundle,
+ * which breaks assignment into `searchconsole({ auth })`.
  */
-export type OAuth2Client = InstanceType<typeof google.auth.OAuth2>;
+type OAuth2 = typeof auth.OAuth2;
+export type OAuth2Client = InstanceType<OAuth2>;
 export type Credentials = Parameters<OAuth2Client["setCredentials"]>[0];
 
 const READONLY_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
@@ -141,9 +141,12 @@ export function clientAvailable(): boolean {
   }
 }
 
-function newOAuthClient(redirectUri?: string): OAuth2Client {
+/** Google's client, loaded on first use: every agent session keeps a copy of this server, and most never call Google. */
+const loadOAuth2 = async (): Promise<OAuth2> => (await import("@googleapis/searchconsole")).auth.OAuth2;
+
+function newOAuthClient(OAuth2: OAuth2, redirectUri?: string): OAuth2Client {
   const { clientId, clientSecret } = loadClientCredentials();
-  return new google.auth.OAuth2(clientId, clientSecret, redirectUri);
+  return new OAuth2(clientId, clientSecret, redirectUri);
 }
 
 function saveToken(tokens: Credentials): void {
@@ -171,9 +174,10 @@ export async function getAuthClient(): Promise<OAuth2Client> {
       "Not authenticated. Run `searchlight login`, or ask me to log you in (the auth_login tool)."
     );
   }
+  const OAuth2 = await loadOAuth2();
   const token = fs.readFileSync(TOKEN_PATH, "utf8");
   if (cached?.token === token) return cached.client;
-  const client = newOAuthClient();
+  const client = newOAuthClient(OAuth2);
   client.setCredentials(JSON.parse(token) as Credentials);
   client.on("tokens", (t) => saveToken(t));
   cached = { token, client };
@@ -213,11 +217,12 @@ export function startLogin(): Promise<PendingLogin> {
 
 async function beginLogin(): Promise<PendingLogin> {
   loadClientCredentials(); // fail before opening a port
+  const OAuth2 = await loadOAuth2();
   const server = http.createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
   const redirectUri = `http://127.0.0.1:${port}/callback`;
-  const client = newOAuthClient(redirectUri);
+  const client = newOAuthClient(OAuth2, redirectUri);
   const state = randomUUID(); // only our own sign-in may complete this callback
 
   const authUrl = client.generateAuthUrl({
@@ -258,6 +263,7 @@ async function beginLogin(): Promise<PendingLogin> {
   console.error("\nOpening your browser for Google sign-in...");
   console.error("If it does not open, paste this URL into your browser:\n");
   console.error(authUrl + "\n");
+  const { default: open } = await import("open");
   const browserOpened = await open(authUrl).then(
     () => true,
     () => false

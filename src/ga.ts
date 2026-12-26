@@ -1,4 +1,5 @@
-import { google, analyticsdata_v1beta, analyticsadmin_v1beta } from "googleapis";
+import type { analyticsadmin_v1beta } from "@googleapis/analyticsadmin";
+import type { analyticsdata_v1beta } from "@googleapis/analyticsdata";
 import { getAuthClient } from "./auth.js";
 
 /**
@@ -9,12 +10,14 @@ import { getAuthClient } from "./auth.js";
  */
 export async function gaData(): Promise<analyticsdata_v1beta.Analyticsdata> {
   const auth = await getAuthClient();
-  return google.analyticsdata({ version: "v1beta", auth });
+  const { analyticsdata } = await import("@googleapis/analyticsdata");
+  return analyticsdata({ version: "v1beta", auth });
 }
 
 export async function gaAdmin(): Promise<analyticsadmin_v1beta.Analyticsadmin> {
   const auth = await getAuthClient();
-  return google.analyticsadmin({ version: "v1beta", auth });
+  const { analyticsadmin } = await import("@googleapis/analyticsadmin");
+  return analyticsadmin({ version: "v1beta", auth });
 }
 
 /** Turn an Analytics API error into a friendly message (commonly: scope not granted). */

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Real child processes are needed below, so keep spawn from before the stub.
 const realSpawn = spawn;
 const fake = createRequire(import.meta.url)("../test-support/fake-google.cjs");
-const { google } = await import("googleapis");
+const google = await import("@googleapis/searchconsole");
 const auth = await import("../dist/auth.js");
 const { gscClient } = await import("../dist/gsc.js");
 const root = fileURLToPath(new URL("..", import.meta.url));

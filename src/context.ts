@@ -1,4 +1,4 @@
-import { searchconsole_v1 } from "googleapis";
+import type { searchconsole_v1 } from "@googleapis/searchconsole";
 import { gscClient } from "./gsc.js";
 import { defaultSite, resolveAlias, loadConfig } from "./config.js";
 
