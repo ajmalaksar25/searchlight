@@ -112,9 +112,9 @@ test("on random sites, nothing is called fixed or new that is not", async () => 
       "dup:titles": (world, p, q) => bare(p) !== bare(q) && judged(world, p) && judged(world, q) && !!world.pages[p].title && world.pages[p].title === world.pages[q].title,
       "dup:url-variants": (world, p, q) => q !== p && bare(p) === bare(q) && serves(world, p) && serves(world, q),
     };
-    // Nobody gets past an address that is shut or down, Google neither.
+    // Nobody gets past an address that is shut, down or missing, Google neither. /a/ can be missing while /a works.
     const followed = (world, l) => !world.blocked.includes(l) && !world.down.includes(l) && (!world.pages[l]?.to || followed(world, world.pages[l].to));
-    const linked = (world, q, p) => bare(q) !== bare(p) && serves(world, q) && world.pages[q].links.some((l) => bare((world.pages[l]?.to && followed(world, l) ? endOf(world, l) : l) ?? "") === bare(p));
+    const linked = (world, q, p) => bare(q) !== bare(p) && serves(world, q) && world.pages[q].links.some((l) => bare((followed(world, l) && endOf(world, l)) || "") === bare(p));
     for (const id of [...Object.keys(between), "links:orphan"]) for (const r of said(id)) {
       claims++;
       counted[id] = (counted[id] ?? 0) + 1;

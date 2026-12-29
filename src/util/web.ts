@@ -19,7 +19,7 @@ export async function fetchText(url: string, userAgent: string, budget?: AbortSi
     headers: { "User-Agent": userAgent },
     signal: requestSignal(budget),
   });
-  if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`fetch ${url} -> ${res.status}`), { status: res.status });
   return res.text();
 }
 

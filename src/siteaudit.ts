@@ -229,7 +229,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
 const canonicalOf = (r: CrawlRecord) => (r.canonical && URL.canParse(r.canonical, r.finalUrl) ? new URL(r.canonical, r.finalUrl).href : null);
 
 /** One record for all spellings of an address: a page, the one its canonical names. Never up to the order they were found in. */
-function onePerKey(records: CrawlRecord[]): Map<string, CrawlRecord> {
+export function onePerKey(records: CrawlRecord[]): Map<string, CrawlRecord> {
   const rank = (r: CrawlRecord) => (isHtml(r) ? 0 : 2) + (canonicalOf(r) === r.url ? 0 : 1);
   const best = new Map<string, CrawlRecord>();
   for (const r of records) {
@@ -253,7 +253,7 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     for (const link of r.internalLinks) {
       const k = endOf(link);
       edges++;
-      if (k !== normKey(r.url)) inDegree.set(k, (inDegree.get(k) ?? 0) + 1); // a self-link doesn't un-orphan a page
+      if (k && k !== normKey(r.url)) inDegree.set(k, (inDegree.get(k) ?? 0) + 1); // a self-link doesn't un-orphan a page
     }
   }
   const files = new Set(

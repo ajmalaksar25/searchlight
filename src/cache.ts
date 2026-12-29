@@ -32,11 +32,13 @@ export function quotaUsedToday(siteUrl: string): number {
 }
 
 const LEFT_BEHIND_MS = 5000; // by a copy that was stopped halfway
+const GIVE_UP_MS = 8000;
 
 /** Do something no other running copy of Searchlight may do at the same moment. It must be quick. */
-function alone<T>(siteUrl: string, name: string, work: () => T): T {
+export function alone<T>(siteUrl: string, name: string, work: () => T): T {
   const lock = path.join(siteDir(siteUrl), `${name}.lock`);
   fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const start = Date.now();
   for (;;) {
     try {
       fs.mkdirSync(lock);
@@ -44,8 +46,15 @@ function alone<T>(siteUrl: string, name: string, work: () => T): T {
     } catch (e) {
       // Windows says EPERM while another copy is just removing it.
       if (!["EEXIST", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "") || !fs.existsSync(path.dirname(lock))) throw e;
-      const since = fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-      if (since && Date.now() - since > LEFT_BEHIND_MS) fs.rmSync(lock, { recursive: true, force: true });
+      if (Date.now() - start > GIVE_UP_MS) {
+        throw new Error(`Could not get hold of ${lock}. Check that this folder can be written to and that no other copy of Searchlight hangs, then try again.`, { cause: e });
+      }
+      try {
+        const since = fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+        if (since !== undefined && Date.now() - since > LEFT_BEHIND_MS) fs.rmSync(lock, { recursive: true, force: true });
+      } catch {
+        /* the next try decides */
+      }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }

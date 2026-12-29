@@ -120,6 +120,7 @@ interface Sitemap {
   pages: string[];
   children: string[];
   more: number; // child sitemaps beyond the limit
+  valid: boolean; // false for a web page or other text at this address
 }
 
 // ---------- URL helpers ----------
@@ -199,19 +200,31 @@ async function readSitemap(url: string, budget?: AbortSignal): Promise<Sitemap> 
   const xml = await fetchText(url, UA, budget);
   const locs = extractLocs(xml).map((loc) => normalize(loc, url)).filter((u): u is string => !!u);
   return /<sitemapindex[\s>]/i.test(xml)
-    ? { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS) }
-    : { pages: locs, children: [], more: 0 };
+    ? { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS), valid: true }
+    : { pages: locs, children: [], more: 0, valid: isSitemap(xml) };
 }
 
-/** Fetch a sitemap (one level of sitemap-index expansion) and add same-site page URLs. */
-export async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: string) => boolean): Promise<void> {
+export const isGone = (status?: number): boolean => status === 404 || status === 410;
+export const isSitemap = (body: string): boolean => /<(\w+:)?(urlset|sitemapindex|loc)[\s>]/i.test(body);
+
+/**
+ * Fetch a sitemap (one level of sitemap-index expansion) and add same-site page URLs. Returns the ones that could not be
+ * read: their pages are unknown. One that is gone has no pages.
+ */
+export async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: string) => boolean): Promise<string[]> {
   const queue = [sitemapUrl];
+  const unread: string[] = [];
   for (const url of queue) {
-    const map = await readSitemap(url).catch(() => null);
+    const map = await readSitemap(url).catch((e: { status?: number }) => {
+      if (!isGone(e.status)) unread.push(url);
+      return null;
+    });
     if (!map) continue;
+    if (!map.valid) unread.push(url);
     if (url === sitemapUrl && queue.length === 1) queue.push(...map.children);
     for (const page of map.pages) if (inSite(page)) into.add(page);
   }
+  return unread;
 }
 
 interface FetchResult {

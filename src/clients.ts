@@ -1,5 +1,5 @@
-import { boundaryFor, oneHost, siteName } from "./util/web.js";
-import { readSiteJson, writeSiteJson } from "./cache.js";
+import { cleanHost, siteName } from "./util/web.js";
+import { alone, readSiteJson, writeSiteJson } from "./cache.js";
 
 /**
  * What Searchlight remembers about one client: who the report is for, what counts as a result for that business, and
@@ -41,34 +41,43 @@ export const loadProfile = (siteUrl: string): ClientProfile => readSiteJson<Clie
 /** Change only what is given. An empty value ("" or []) forgets that field. */
 export function saveProfile(siteUrl: string, change: ClientProfile): ClientProfile {
   const given = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined));
-  const merged = { ...loadProfile(siteUrl), ...given };
-  const profile = Object.fromEntries(Object.entries(merged).filter(([, v]) => v.length)) as ClientProfile;
-  writeSiteJson(clientKey(siteUrl), PROFILE, profile);
-  return profile;
+  return alone(clientKey(siteUrl), "client", () => {
+    const merged = { ...loadProfile(siteUrl), ...given };
+    const profile = Object.fromEntries(Object.entries(merged).filter(([, v]) => v.length)) as ClientProfile;
+    writeSiteJson(clientKey(siteUrl), PROFILE, profile);
+    return profile;
+  });
 }
 
 export const loadWork = (siteUrl: string): WorkEntry[] => readSiteJson<WorkEntry[]>(clientKey(siteUrl), WORK, []);
 
 export function addWork(siteUrl: string, entries: WorkEntry[]): WorkEntry[] {
-  const known = loadWork(siteUrl);
-  const fresh = entries.filter((e) => !known.some((k) => k.date === e.date && k.what === e.what));
-  const all = [...known, ...fresh].sort((a, b) => a.date.localeCompare(b.date));
-  writeSiteJson(clientKey(siteUrl), WORK, all);
-  return all;
+  return alone(clientKey(siteUrl), "client", () => {
+    const known = loadWork(siteUrl);
+    const fresh = entries.filter((e) => !known.some((k) => k.date === e.date && k.what === e.what));
+    const all = [...known, ...fresh].sort((a, b) => a.date.localeCompare(b.date));
+    writeSiteJson(clientKey(siteUrl), WORK, all);
+    return all;
+  });
 }
 
 export function removeWork(siteUrl: string, entry: Pick<WorkEntry, "date" | "what">): WorkEntry[] {
-  const all = loadWork(siteUrl);
-  const kept = all.filter((e) => !(e.date === entry.date && e.what === entry.what));
-  if (kept.length === all.length) throw new Error("No entry with that date and text. work_log without entries lists them.");
-  writeSiteJson(clientKey(siteUrl), WORK, kept);
-  return kept;
+  return alone(clientKey(siteUrl), "client", () => {
+    const all = loadWork(siteUrl);
+    const kept = all.filter((e) => !(e.date === entry.date && e.what === entry.what));
+    if (kept.length === all.length) throw new Error("No entry with that date and text. work_log without entries lists them.");
+    writeSiteJson(clientKey(siteUrl), WORK, kept);
+    return kept;
+  });
 }
 
-/** The work done in a period. A report on one site leaves out what was done to a page of its neighbour. */
+/**
+ * The work done in a period. The log is shared with the whole domain, so a report on one site leaves out what was done to
+ * a page of its neighbour. With www or without is the same site.
+ */
 export function workDuring(siteUrl: string, start: string, end: string): WorkEntry[] {
-  const inSite = boundaryFor(siteUrl);
-  return loadWork(siteUrl).filter((e) => e.date >= start && e.date <= end && (!e.url || !oneHost(siteUrl) || inSite(e.url)));
+  const host = siteUrl.startsWith("sc-domain:") ? null : cleanHost(siteUrl.replace(/^host:/, ""));
+  return loadWork(siteUrl).filter((e) => e.date >= start && e.date <= end && (!e.url || !host || cleanHost(e.url) === host));
 }
 
 const squash = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");

@@ -1,4 +1,4 @@
-import { loadKnown, weightKnown, type Crawl, type CrawlRecord } from "./crawl.js";
+import { isGone, loadKnown, weightKnown, type Crawl, type CrawlRecord } from "./crawl.js";
 import type { Rule } from "./siteaudit.js";
 import { boundaryFor, normKey } from "./util/web.js";
 
@@ -31,7 +31,6 @@ const IMAGE_RULES: Record<string, { on: (r: CrawlRecord) => string[] | undefined
 
 export const isHtml = (r: CrawlRecord): boolean => r.status === 200 && (r.contentType ?? "").includes("text/html");
 const redirects = (r: CrawlRecord) => r.redirectChain.length > 0;
-const isGone = (status: number) => status === 404 || status === 410;
 const answers = (status: number) => (status >= 200 && status < 300) || isGone(status);
 
 /** Whether the crawl got to the bottom of an address: it answered, is gone for good, or leads to a page that did. */
@@ -46,18 +45,24 @@ export function settled(r: CrawlRecord | undefined, records: Crawl["records"], i
 
 /**
  * The page a link ends on, as a key for all its spellings. A link to a redirect credits its target, or that would look
- * orphaned. What the exact address did comes first: /a/ can be a page while /a redirects somewhere else.
+ * orphaned. What the exact address did comes first: /a/ can be a page while /a redirects somewhere else. Null when it
+ * ends on an address that does not work while another spelling does: that link never reaches the page.
  */
-export function landing(records: Crawl["records"]): (link: string) => string {
-  const leads = new Map(Object.values(records).filter(redirects).map((r) => [normKey(r.url), normKey(r.finalUrl)]));
+export function landing(records: Crawl["records"]): (link: string) => string | null {
+  const all = Object.values(records);
+  const leads = new Map(all.filter(redirects).map((r) => [normKey(r.url), normKey(r.finalUrl)]));
+  const pages = new Set(all.filter(isHtml).map((r) => normKey(r.url)));
   return (link) => {
     const exact = records[link];
-    return exact ? normKey(exact.finalUrl) : (leads.get(normKey(link)) ?? normKey(link));
+    if (!exact) return leads.get(normKey(link)) ?? normKey(link);
+    const key = normKey(exact.finalUrl);
+    const end = redirects(exact) ? records[exact.finalUrl] : exact;
+    return end && !redirects(end) && end.status !== 200 && pages.has(key) ? null : key;
   };
 }
 
 /** An address without protocol and www. A site that moves between those keeps its pages. */
-const place = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "");
+export const place = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "");
 
 /** How many pages only one of the two crawls read. An address served with and without www is two pages. */
 export function pageDifference(before: Crawl, after: Crawl): { onlyBefore: number; onlyNow: number } {
@@ -104,6 +109,12 @@ class Side {
     return to !== origin && place(to) === place(origin) ? to + url.slice(origin.length) : undefined;
   }
 
+  /** Whether this crawl got to the bottom of a page of the other one, also under the host the site moved to. */
+  read(url: string): boolean {
+    const at = this.records[url] ? url : this.movedTo(url);
+    return !!at && this.settled(at);
+  }
+
   /** The addresses of a group that this crawl did not get to the bottom of. Kept, as a whole site can share one title. */
   unread(group: string[]): string[] {
     return this.unreadIn.get(group) ?? this.unreadIn.set(group, group.filter((url) => !this.settled(url))).get(group)!;
@@ -116,7 +127,7 @@ class Side {
       const endOf = landing(this.records);
       for (const r of Object.values(this.records)) for (const link of r.internalLinks) {
         const to = endOf(link);
-        if (to !== normKey(r.url)) (this.linked.get(to) ?? this.linked.set(to, []).get(to)!).push({ page: r.url, link });
+        if (to && to !== normKey(r.url)) (this.linked.get(to) ?? this.linked.set(to, []).get(to)!).push({ page: r.url, link });
       }
     }
     return this.linked.get(normKey(url)) ?? [];
@@ -147,8 +158,8 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
     if (!there.audited.crawl.done || names.some((u) => there.records[u] || there.sources(u).length)) return false;
     const sources = here.sources(url);
     return there === now
-      ? sources.length > 0 && sources.every((s) => there.settled(s.url))
-      : sources.some((s) => there.settled(s.url) && !isGone(there.records[s.url].status));
+      ? sources.length > 0 && sources.every((s) => there.read(s.url))
+      : sources.some((s) => there.read(s.url) && !isGone(there.records[s.url]?.status));
   };
 
   /**
@@ -170,8 +181,8 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
     if (page && bad.has(page) && (aboutTheAddress || free)) return { is: "bad", as: page };
     if (page === found) return free && checked.has(page) ? evidence(id, r, page, here, there) : UNKNOWN;
     if (!there.settled(found.url)) return UNKNOWN;
-    // It left the site. The page is gone from here, but whether the address works is only known when it was opened.
-    if (!page) return !aboutTheAddress || (found.finalStatus !== undefined && !isGone(found.finalStatus)) ? CLEAR : UNKNOWN;
+    // It left the site: whether the address works is known when it was opened, what the page there says is not.
+    if (!page) return aboutTheAddress && found.finalStatus !== undefined && !isGone(found.finalStatus) ? CLEAR : UNKNOWN;
     return bad.has(page) || checked.has(page) ? evidence(id, r, page, here, there) : UNKNOWN;
   };
 
@@ -185,11 +196,13 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
     }
     if (id === "links:orphan") {
       // A link counts as added or removed when the other crawl read the page it is on, and every step from there. For an
-      // added one, that crawl may also have had no link to the page it is on.
+      // added one, that crawl may also have had no link to the page it is on. Either way one link must be sure to reach
+      // the page: it names the very address, or was followed. Another spelling may be blocked, or lead nowhere.
+      const sure = (by: Side, url: string) => ({ link }: { link: string }) => link === url || !!by.records[link];
       const steps = (by: Side, link: string) => (by.records[link] ? by.settled(link) : !by.sources(link).length);
       const proven = there === now
-        ? now.linksTo(seen.url).some(({ page, link }) => (now.records[link] || normKey(link) === normKey(seen.url)) && (was.settled(page) || leftOut(page, now, was)) && steps(was, link))
-        : was.linksTo(seen.url).every(({ page, link }) => now.settled(page) && steps(now, link));
+        ? now.linksTo(seen.url).filter(sure(now, seen.url)).some(({ page, link }) => (was.read(page) || leftOut(page, now, was)) && steps(was, link))
+        : was.linksTo(seen.url).some(sure(was, seen.url)) && was.linksTo(seen.url).every(({ page, link }) => now.read(page) && steps(now, link));
       return proven ? CLEAR : UNKNOWN;
     }
     const group = here.audited.rules.get(id)!.partners?.(r);
@@ -210,12 +223,4 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
     }
     return changes;
   };
-}
-
-/** Whether a crawl got to the bottom of an address, in any spelling. */
-export function readBy(siteUrl: string, { records }: Crawl): (url: string) => boolean {
-  const inSite = boundaryFor(siteUrl);
-  const byKey = new Map<string, CrawlRecord[]>();
-  for (const r of Object.values(records)) (byKey.get(normKey(r.url)) ?? byKey.set(normKey(r.url), []).get(normKey(r.url))!).push(r);
-  return (url) => (records[url] ? [records[url]] : (byKey.get(normKey(url)) ?? [])).some((r) => settled(r, records, inSite));
 }

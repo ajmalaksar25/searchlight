@@ -210,7 +210,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 | Clients | `client_report`, `client_profile`, `work_log` |
 | The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates` |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
-| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id` |
+| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
 | Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
 | Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
@@ -257,7 +257,8 @@ them by index status.
 freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
 what improved — which issues resolved, which are new, and how score and traffic moved. Finish a `crawl_site` first and
 the baseline also keeps that crawl, so the report can compare page by page, with the same proof as `site_audit`. An issue
-that is gone only because its pages could not be read is listed as unconfirmed, and the health scores are then not compared.
+that is gone only because a page, a sitemap or Google did not answer is listed as unconfirmed, and the health scores are
+then not compared.
 
 **One site of a domain:** a domain property mixes every subdomain in one result. Write the site as
 `host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,

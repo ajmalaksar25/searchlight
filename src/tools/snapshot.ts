@@ -79,7 +79,7 @@ export const register: ToolModule = (server, ctx) => {
       title: "Progress report (diff two baseline snapshots)",
       description:
         "Compare two snapshots and report health changes when both grades use the same method, indexed/traffic " +
-        "deltas, per page check how many pages are proven fixed, new or still affected, and which issues were RESOLVED, which are NEW, and which PERSIST (unconfirmed: one of the crawls could not read the pages, so prove nothing). Defaults to oldest→newest; pass " +
+        "deltas, per page check how many pages are proven fixed, new or still affected, and which issues were RESOLVED, which are NEW, and which PERSIST (unconfirmed: a page, a sitemap or Google did not answer one of the two times, so prove nothing). Defaults to oldest→newest; pass " +
         "from/to (from list_snapshots) to compare specific ones. This is how before→after is proven.",
       inputSchema: {
         siteUrl: siteUrlOptional,

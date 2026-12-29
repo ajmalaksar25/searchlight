@@ -114,18 +114,21 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
 
 const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
 
+/** Whether a stream's address is that folder or one around it. One for /shop/ says nothing about the rest of a site. */
+const holds = (streamUrl: string, folder: string) => `${folder}/`.startsWith(`${pathOf(streamUrl)}/`);
+
 /** The stream that belongs to a site by its address (www or not): of its own folder, or else of the folder around it. */
 export function streamFor(streams: MeasurementStream[], siteUrl: string): MeasurementStream | undefined {
   const onHost = streams.filter((s) => URL.canParse(s.defaultUri) && hostOf(s.defaultUri) === hostOf(siteUrl));
   const folder = siteDomainName(siteUrl) ? "" : pathOf(siteUrl);
-  const around = onHost.filter((s) => `${folder}/`.startsWith(`${pathOf(s.defaultUri)}/`)).sort((a, b) => pathOf(b.defaultUri).length - pathOf(a.defaultUri).length);
-  return around[0] ?? (!folder && onHost.length === 1 ? onHost[0] : undefined);
+  return onHost.filter((s) => holds(s.defaultUri, folder)).sort((a, b) => pathOf(b.defaultUri).length - pathOf(a.defaultUri).length)[0];
 }
 
 /** Whether a property measures a site. A domain takes in its subdomains; one host does not. */
 export function measures(property: GaProperty, siteUrl: string): boolean {
   const host = hostOf(siteUrl);
-  return property.urls.some((u) => hostOf(u) === host || (!oneHost(siteUrl) && hostOf(u).endsWith("." + host)));
+  const folder = siteDomainName(siteUrl) ? "" : pathOf(siteUrl);
+  return property.urls.some((u) => (hostOf(u) === host && holds(u, folder)) || (!oneHost(siteUrl) && hostOf(u).endsWith("." + host)));
 }
 
 /**
@@ -140,9 +143,8 @@ export async function matchProperty(siteUrl: string): Promise<{ property: GaProp
     .map((p) => ({ p, paths: p.urls.filter((u) => URL.canParse(u) && hostOf(u) === host).map(pathOf) }))
     .filter((m) => m.paths.length);
   const exact = onHost.filter((m) => m.paths.includes(path));
+  // One of a folder misses the rest of the site, and one of the whole site counts the other folders too: ask.
   if (exact.length === 1) return { property: exact[0].p, candidates: [] };
-  // Without an exact match, a lone property still fits a whole site. It does not fit one folder: it counts the others too.
-  if (!exact.length && !path && onHost.length === 1) return { property: onHost[0].p, candidates: [] };
   return { property: null, candidates: (exact.length ? exact : onHost).map((m) => m.p) };
 }
 

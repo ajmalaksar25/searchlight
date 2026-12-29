@@ -1,4 +1,4 @@
-import { addSitemap, boundaryFor, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
+import { addSitemap, boundaryFor, isGone, isSitemap, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
 import { allSearchRows, lastDays, type AnalyticsRow, type SearchAnalyticsArgs } from "./gsc.js";
 import { requestSignal, siteDomainName } from "./util/web.js";
 
@@ -48,13 +48,21 @@ export async function probeSitemaps(host: string) {
   const rules = parseRobots(robots.body);
   const urls = new Set([origin + "/sitemap.xml", ...rules.sitemaps]);
   const readable: string[] = [];
+  /** Whether the file is known: read, or refused or missing, which Google takes for a file without rules. */
+  const robotsKnown = robots.status === 200 || (robots.status >= 400 && robots.status < 500 && robots.status !== 429);
+  const unread = robotsKnown ? [] : [origin + "/robots.txt"]; // it can name more sitemaps
   let redirects = false;
+  let silent = !robots.status; // something here got no answer at all
   for (const url of urls) {
     const sm = await probe(url);
     if (/<loc>/i.test(sm.body)) readable.push(url);
-    else if (sm.status >= 300 && sm.status < 400) redirects = true;
+    else {
+      if (sm.status >= 300 && sm.status < 400) redirects = true;
+      if (!isGone(sm.status) && !isSitemap(sm.body)) unread.push(url);
+      silent ||= !sm.status;
+    }
   }
-  return { robots, rules, readable, redirects };
+  return { robots, robotsKnown, rules, readable, redirects, unread, silent };
 }
 
 async function liveSitemapPages(siteUrl: string) {

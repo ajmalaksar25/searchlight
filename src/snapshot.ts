@@ -2,12 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { siteDir } from "./config.js";
-import { latestCrawl, type Crawl } from "./crawl.js";
-import { isHtml, pageDifference, readBy } from "./crawlcompare.js";
+import type { Crawl } from "./crawl.js";
+import { isHtml, pageDifference } from "./crawlcompare.js";
 import { loadCoverage } from "./coverage.js";
 import { pageCheckCounts, ruleChanges, sitesInBoth, type RuleChange } from "./siteaudit.js";
 import { mixNote, sitesOn, type SiteShare } from "./util/web.js";
-import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
+import { examineSite, type Diagnosis, type Severity } from "./diagnose.js";
+import { provenChange, Reconciled, type Evidence } from "./reconcile.js";
 
 /**
  * Baseline snapshots: freeze a site's health on a given day so before/after is
@@ -62,6 +63,8 @@ export interface Snapshot {
   scopeNote?: string;
   /** The actionable findings (critical + warning), kept for diffing. */
   findings: SnapshotFinding[];
+  /** Findings by id that could not be checked, so that their absence says nothing. */
+  unchecked?: string[];
 }
 
 function snapshotsDir(siteUrl: string): string {
@@ -74,16 +77,14 @@ function compactFinding(f: { id: string; severity: Severity; title: string; coun
   return { id: f.id, severity: f.severity, title: f.title, count: f.count };
 }
 
-/** The crawl kept with a snapshot, with the addresses behind each of its findings that rests on that crawl. */
+/** The crawl kept with a snapshot, with what else its findings about pages rest on. */
 interface KeptCrawl extends Crawl {
-  behind?: Record<string, string[]>;
+  evidence?: Evidence;
 }
 
 /** Capture the current diagnosis and keep it, next to any earlier snapshot. Returns it with the key it is saved under. */
 export async function captureSnapshot(siteUrl: string): Promise<{ key: string; snapshot: Snapshot }> {
-  const behind: Record<string, string[]> = {};
-  const d = await diagnoseSite(siteUrl, behind);
-  const crawl = latestCrawl(siteUrl);
+  const { diagnosis: d, crawl, evidence, unchecked } = await examineSite(siteUrl);
   const { pages, affected } = pageCheckCounts(siteUrl, crawl);
   const tried = Object.keys(crawl.records).length > 0;
   const dir = snapshotsDir(siteUrl);
@@ -108,6 +109,7 @@ export async function captureSnapshot(siteUrl: string): Promise<{ key: string; s
     ...(tried && { pageChecks: { crawledAt: crawl.crawledAt, done: crawl.done, pages, affected, crawlFile: `${key}.crawl.json.gz` } }),
     ...sitesOn(siteUrl, new Set([...Object.keys(loadCoverage(siteUrl)), ...Object.values(crawl.records).filter(isHtml).map((r) => r.url)]), Object.keys(crawl.records)),
     findings: [...d.triage.fixNow, ...d.triage.worthImproving].map(compactFinding),
+    ...(unchecked.length && { unchecked }),
   });
   let key = capturedAt.slice(0, 10);
   for (let at = Date.parse(capturedAt); ; at += 1000) {
@@ -120,7 +122,7 @@ export async function captureSnapshot(siteUrl: string): Promise<{ key: string; s
       key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
       continue;
     }
-    if (tried) fs.writeFileSync(path.join(dir, `${key}.crawl.json.gz`), gzipSync(JSON.stringify({ ...crawl, behind } satisfies KeptCrawl)));
+    if (tried) fs.writeFileSync(path.join(dir, `${key}.crawl.json.gz`), gzipSync(JSON.stringify({ ...crawl, evidence } satisfies KeptCrawl)));
     return { key, snapshot };
   }
 }
@@ -175,9 +177,9 @@ export interface ProgressReport {
   sites?: SiteShare[];
   scopeNote?: string;
   metrics: {
-    indexed: MetricDelta;
-    notIndexed: MetricDelta;
-    inspected: MetricDelta;
+    indexed: NullableDelta;
+    notIndexed: NullableDelta;
+    inspected: NullableDelta;
     clicks28d: NullableDelta;
     impressions28d: NullableDelta;
     aiClicks28d: NullableDelta;
@@ -199,7 +201,7 @@ export interface ProgressReport {
     resolved: SnapshotFinding[]; // in baseline, gone now
     new: SnapshotFinding[]; // not in baseline, present now
     persisting: SnapshotFinding[]; // present in both (the "to" version)
-    /** Gone or new, but one of the crawls did not read the pages it is about. Never call these resolved or new. */
+    /** Gone or new, but one of the two checks could not tell: a page, a sitemap or Google did not answer. Never call these resolved or new. */
     unconfirmed?: SnapshotFinding[];
   };
 }
@@ -259,14 +261,18 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const toIds = new Set(to.findings.map((f) => f.id));
 
   const [before, after] = [loadSnapshotCrawl(from), loadSnapshotCrawl(to)];
-  const readBefore = before && readBy(to.siteUrl, before);
-  const readAfter = after && readBy(to.siteUrl, after);
-  /** Other findings come from Google or from files read on the spot. These rest on pages, which both crawls must have read. */
-  const proven = (f: SnapshotFinding): boolean => {
-    if (!f.id.startsWith("reconcile:")) return true;
-    if (!readBefore || !readAfter) return false;
-    if (f.id === "reconcile:sitemap-robots") return true;
-    return fromIds.has(f.id) ? !!before.behind?.[f.id]?.every(readAfter) : !!after.behind?.[f.id]?.some(readBefore);
+  const reconciled = (kept: KeptCrawl | null) => kept?.evidence && new Reconciled(kept.records, kept.evidence);
+  const [was, now] = [reconciled(before), reconciled(after)];
+  // Numbers that leave out different subdomains are not about the same site.
+  const counted = (s: Snapshot) => (s.hostsLeftOut ?? []).map((h) => h.host).sort().join();
+  const sameHosts = counted(from) === counted(to);
+  /** Whether both snapshots could tell. What one of them did not get an answer to is neither solved nor new. */
+  const proven = ({ id }: SnapshotFinding): boolean => {
+    if (from.unchecked?.includes(id) || to.unchecked?.includes(id)) return false;
+    if (id.startsWith("coverage:")) return sameHosts;
+    if (!id.startsWith("reconcile:")) return true;
+    if (!was || !now) return false;
+    return fromIds.has(id) ? provenChange(id, was, now, "gone") : provenChange(id, now, was, "added");
   };
   const gone = from.findings.filter((f) => !toIds.has(f.id));
   const added = to.findings.filter((f) => !fromIds.has(f.id));
@@ -279,15 +285,13 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const health = nullableDelta(from.healthScore, to.healthScore);
   if (!sameScoring || unconfirmed.length) health.change = null;
   const scoreChange = health.change;
-  const indexedChange = to.metrics.indexed - from.metrics.indexed;
-  // Numbers that leave out different subdomains are not about the same site.
-  const counted = (s: Snapshot) => (s.hostsLeftOut ?? []).map((h) => h.host).sort().join();
-  const sameHosts = counted(from) === counted(to);
-  const traffic = (a?: number | null, b?: number | null): NullableDelta => {
+  const compared = (a?: number | null, b?: number | null): NullableDelta => {
     const d = nullableDelta(a, b);
     return sameHosts ? d : { ...d, change: null };
   };
-  const clicks = traffic(from.metrics.clicks28d, to.metrics.clicks28d);
+  const indexed = compared(from.metrics.indexed, to.metrics.indexed);
+  const indexedChange = indexed.change ?? 0;
+  const clicks = compared(from.metrics.clicks28d, to.metrics.clicks28d);
 
   const zero = (sites: SiteShare[] = []) => sites.map(({ host }) => ({ host, pages: 0 }));
   const all = [...(to.sites ?? []), ...((before && after && sitesInBoth(to.siteUrl, before, after)?.sites) || []), ...zero(from.sites)];
@@ -296,7 +300,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (!sameScoring) {
     parts.push("Health grades are not comparable because the scoring method changed");
   } else if (unconfirmed.length) {
-    parts.push(`Health grades are not compared: one of the crawls did not read the pages behind ${unconfirmed.length === 1 ? "an issue that changed" : `${unconfirmed.length} issues that changed`} (unconfirmed)`);
+    parts.push(`Health grades are not compared: for ${unconfirmed.length === 1 ? "an issue" : `${unconfirmed.length} issues`} one of the two checks got no answer (unconfirmed)`);
   } else if (scoreChange === null) {
     parts.push("No health comparison is available because at least one report has no grade");
   } else if (scoreChange !== 0) {
@@ -310,7 +314,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const checks = diffPageChecks(from, to, before, after);
   if (checks?.improved.length) parts.push(`Pages fixed in ${checks.improved.length} page check${checks.improved.length > 1 ? "s" : ""}`);
   if (checks?.worse.length) parts.push(`More pages affected in ${checks.worse.length} page check${checks.worse.length > 1 ? "s" : ""}`);
-  if (!sameHosts) parts.push("Search traffic is not comparable because different subdomains were left out (hostsLeftOut)");
+  if (!sameHosts) parts.push("Search traffic and indexed pages are not comparable because different subdomains were left out (hostsLeftOut)");
   if (clicks.change) parts.push(`${clicks.change > 0 ? "+" : ""}${clicks.change} clicks (28d)`);
 
   const headline =
@@ -327,13 +331,13 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
     hostsLeftOut: { from: from.hostsLeftOut, to: to.hostsLeftOut },
     ...(sites.length > 1 && { sites, scopeNote: mixNote(to.siteUrl, sites) }),
     metrics: {
-      indexed: delta(from.metrics.indexed, to.metrics.indexed),
-      notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),
-      inspected: delta(from.metrics.inspected, to.metrics.inspected),
+      indexed,
+      notIndexed: compared(from.metrics.notIndexed, to.metrics.notIndexed),
+      inspected: compared(from.metrics.inspected, to.metrics.inspected),
       clicks28d: clicks,
-      impressions28d: traffic(from.metrics.impressions28d, to.metrics.impressions28d),
-      aiClicks28d: traffic(from.metrics.aiClicks28d, to.metrics.aiClicks28d),
-      aiImpressions28d: traffic(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
+      impressions28d: compared(from.metrics.impressions28d, to.metrics.impressions28d),
+      aiClicks28d: compared(from.metrics.aiClicks28d, to.metrics.aiClicks28d),
+      aiImpressions28d: compared(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
     },
     ...(checks && { pageChecks: checks }),
     issues: { resolved, new: newly, persisting, ...(unconfirmed.length && { unconfirmed }) },

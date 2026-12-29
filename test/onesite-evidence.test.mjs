@@ -162,7 +162,7 @@ test("a language page that is gone does not make its links mutual", async () => 
 test("an orphan needs a read page for both its loss and its gain", async () => {
   const u = "https://hubs.test/";
   const home = (more = "") => full('<a href="/hub">h</a>' + more + own(u));
-  const pages = { [u]: home(), [u + "leaf"]: full(own(u + "leaf")), [u + "sitemap.xml"]: map(u + "leaf") };
+  const pages = { [u]: home(), [u + "leaf"]: full(own(u + "leaf")), [u + "leaf/"]: to(u + "leaf"), [u + "sitemap.xml"]: map(u + "leaf") };
   const up = { ...pages, [u + "hub"]: full('<a href="/leaf/">l</a>' + own(u + "hub")) };
   const down = { ...pages, [u + "hub"]: { status: 503 } };
   assert.equal((await twice("host:hubs.test", up, down)).get("links:orphan").notCheckedBefore, 1);
