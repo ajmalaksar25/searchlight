@@ -70,11 +70,18 @@ export interface CrawlRecord {
 
 export type CrawlCache = Record<string, CrawlRecord>;
 
+interface Queued {
+  url: string;
+  depth: number;
+  /** It gave no answer once already. */
+  again?: true;
+}
+
 interface CrawlState {
   seededAt?: string;
   lastRunAt?: string;
   done: boolean;
-  frontier: { url: string; depth: number }[];
+  frontier: Queued[];
   /** robots.txt rules (User-agent: *) by origin: http and https each have their own file. */
   robots: RobotsMap;
   origins: string[];
@@ -575,7 +582,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
   while (!budget?.aborted && state.frontier.length > 0 && crawledThisRun < maxPages && total < CRAWL_CAP) {
-    const batch: { url: string; depth: number }[] = [];
+    const batch: Queued[] = [];
     const batchSize = Math.min(CONCURRENCY, maxPages - crawledThisRun, CRAWL_CAP - total);
     while (state.frontier.length && batch.length < batchSize) {
       const item = state.frontier[0];
@@ -605,8 +612,13 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     }));
     // A budget interruption isn't a fetch error. Keep these URLs queued at their original depth.
     state.frontier.unshift(...batch.filter((_, i) => !results[i]));
-    for (const rec of results) {
+    for (const [i, rec] of results.entries()) {
       if (!rec) continue;
+      // One dropped connection says little about a page: ask once more, after all the others.
+      if (rec.error && !batch[i].again) {
+        state.frontier.push({ ...batch[i], again: true });
+        continue;
+      }
       queued.delete(rec.url);
       if (!cache[rec.url]) total++;
       cache[rec.url] = rec;
