@@ -39,8 +39,17 @@ test("fixFor emits framework-aware snippets", () => {
 });
 
 test("analyzeHtml handles @graph arrays and array @type", () => {
-  const html = `<script type="application/ld+json">{"@graph":[{"@type":["WebSite"],"name":"S"},{"@type":"FAQPage"}]}</script>`;
+  const html = `<script type="application/ld+json">{"@graph":[{"@type":["WebSite"],"name":"S"},{"@type":"Product"}]}</script>`;
   const sig = analyzeHtml(html, { url: "https://x.com/" });
-  assert.ok(sig.jsonLdTypes.includes("WebSite") && sig.jsonLdTypes.includes("FAQPage"));
-  assert.ok(sig.schemaIssues.some((s) => s.includes("FAQPage") && s.includes("mainEntity")), "FAQPage missing mainEntity flagged");
+  assert.ok(sig.jsonLdTypes.includes("WebSite") && sig.jsonLdTypes.includes("Product"));
+  assert.ok(sig.schemaIssues.some((s) => s.includes("Product") && s.includes("name")), "Product missing name flagged");
+});
+
+test("a rule for another crawler is not read as one for Google", async () => {
+  const { rulesForGoogle } = await import("../dist/audit.js");
+  assert.equal(rulesForGoogle("bingbot: noindex, nosnippet"), null);
+  assert.equal(rulesForGoogle("bingbot: noindex, googlebot: none"), "none");
+  assert.equal(rulesForGoogle("max-snippet: 0, noindex"), "max-snippet: 0, noindex");
+  assert.equal(rulesForGoogle("unavailable_after: 25 Jun 2027 15:00:00 PST"), "unavailable_after: 25 Jun 2027 15:00:00 PST");
+  assert.equal(rulesForGoogle(null), null);
 });

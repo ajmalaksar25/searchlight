@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import {
   hasToken,
@@ -8,6 +9,7 @@ import {
   pageSpeedKeySet,
   setupState,
   startLogin,
+  saveClientFile,
   TOKEN_PATH,
 } from "../auth.js";
 import { defaultSite } from "../config.js";
@@ -52,11 +54,15 @@ export const register: ToolModule = (server, ctx) => {
       description:
         "Sign in to Google in the browser, right from here — no terminal needed. Opens the consent " +
         "screen, captures the token on a localhost callback, and stores it. Use when auth_status says needs_login. " +
+        "The first time, pass clientFile: the Google sign-in client the user downloaded (auth_status has the steps). " +
         "If sign-in is still waiting, returns the link: show it to the user, and check auth_status once they are done.",
-      inputSchema: {},
+      inputSchema: {
+        clientFile: z.string().optional().describe("Path of the client_secret JSON file from Google Cloud. Needed once."),
+      },
     },
-    async () => {
+    async ({ clientFile }) => {
       try {
+        if (clientFile) saveClientFile(clientFile);
         const login = await startLogin();
         login.server.unref(); // the server must still exit with its client
         const waited = await Promise.race([

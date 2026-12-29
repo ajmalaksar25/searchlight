@@ -8,6 +8,8 @@ import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
  * provable. Each snapshot is the headline numbers + a compact finding list
  * derived from diagnoseSite(), stored under
  *   ~/.searchlight/sites/<hash>/snapshots/<YYYY-MM-DD>.json
+ * A later one on the same day gets the time as well (<YYYY-MM-DD>T<HH-MM-SS>.json), so a fix made and checked in one
+ * afternoon keeps its "before".
  * progress_report diffs two of them into a plain-English what-changed report.
  * See SPEC §8 (diagnose) — this is its longitudinal companion.
  */
@@ -22,10 +24,12 @@ export interface SnapshotFinding {
 
 export interface Snapshot {
   siteUrl: string;
-  date: string; // UTC YYYY-MM-DD (the snapshot's filename key)
+  date: string; // UTC YYYY-MM-DD, the first snapshot of a day has this as its file name
   capturedAt: string; // full ISO timestamp
-  healthScore: number;
-  grade: string;
+  scoreVersion?: number; // absent in snapshots that based the grade on the share indexed
+  healthScore: number | null;
+  grade: string | null;
+  hostsLeftOut?: Diagnosis["hostsLeftOut"];
   headline: string;
   metrics: Diagnosis["metrics"];
   issueCounts: {
@@ -52,17 +56,15 @@ function compactFinding(f: { id: string; severity: Severity; title: string; coun
   return { id: f.id, severity: f.severity, title: f.title, count: f.count };
 }
 
-/**
- * Capture today's diagnosis as a snapshot and persist it. Overwrites any
- * existing snapshot for the same UTC day (a fresh read of "today"). Returns the
- * stored snapshot.
- */
-export async function captureSnapshot(siteUrl: string): Promise<Snapshot> {
+/** Capture the current diagnosis and keep it, next to any earlier snapshot. Returns it with the key it is saved under. */
+export async function captureSnapshot(siteUrl: string): Promise<{ key: string; snapshot: Snapshot }> {
   const d = await diagnoseSite(siteUrl);
   const snapshot: Snapshot = {
     siteUrl,
     date: todayUTC(),
     capturedAt: new Date().toISOString(),
+    scoreVersion: 2,
+    hostsLeftOut: d.hostsLeftOut,
     healthScore: d.healthScore,
     grade: d.grade,
     headline: d.headline,
@@ -75,14 +77,15 @@ export async function captureSnapshot(siteUrl: string): Promise<Snapshot> {
     },
     findings: [...d.triage.fixNow, ...d.triage.worthImproving].map(compactFinding),
   };
-  fs.writeFileSync(
-    path.join(snapshotsDir(siteUrl), `${snapshot.date}.json`),
-    JSON.stringify(snapshot, null, 2),
-  );
-  return snapshot;
+  const dir = snapshotsDir(siteUrl);
+  const taken = (key: string) => fs.existsSync(path.join(dir, `${key}.json`));
+  let key = snapshot.date;
+  for (let at = Date.parse(snapshot.capturedAt); taken(key); at += 1000) key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
+  fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(snapshot, null, 2));
+  return { key, snapshot };
 }
 
-/** Snapshot dates available for a site, oldest → newest. */
+/** The snapshots of a site by their key (a date, or a date and time), oldest → newest. */
 export function listSnapshotDates(siteUrl: string): string[] {
   const dir = path.join(siteDir(siteUrl), "snapshots");
   let files: string[];
@@ -97,11 +100,17 @@ export function listSnapshotDates(siteUrl: string): string[] {
     .sort();
 }
 
-/** Load one snapshot by its date key, or null if absent/unreadable. */
+/** Load one snapshot by its key, or null if absent/unreadable. */
 export function loadSnapshot(siteUrl: string, date: string): Snapshot | null {
   try {
     const raw = fs.readFileSync(path.join(siteDir(siteUrl), "snapshots", `${date}.json`), "utf8");
-    return JSON.parse(raw) as Snapshot;
+    const snapshot = JSON.parse(raw) as Snapshot;
+    if (snapshot.scoreVersion === undefined && snapshot.metrics.inspected === 0) {
+      snapshot.healthScore = null;
+      snapshot.grade = null;
+      snapshot.headline = "No pages were inspected for indexing when this snapshot was saved.";
+    }
+    return snapshot;
   } catch {
     return null;
   }
@@ -121,13 +130,16 @@ export interface ProgressReport {
   from: { date: string; capturedAt: string };
   to: { date: string; capturedAt: string };
   headline: string;
-  healthScore: MetricDelta & { grade: { from: string; to: string } };
+  healthScore: NullableDelta & { grade: { from: string | null; to: string | null } };
+  hostsLeftOut: { from: Snapshot["hostsLeftOut"]; to: Snapshot["hostsLeftOut"] };
   metrics: {
     indexed: MetricDelta;
     notIndexed: MetricDelta;
     inspected: MetricDelta;
     clicks28d: NullableDelta;
     impressions28d: NullableDelta;
+    aiClicks28d: NullableDelta;
+    aiImpressions28d: NullableDelta;
   };
   issues: {
     resolved: SnapshotFinding[]; // in baseline, gone now
@@ -140,7 +152,8 @@ function delta(from: number, to: number): MetricDelta {
   return { from, to, change: to - from };
 }
 
-function nullableDelta(from: number | null, to: number | null): NullableDelta {
+/** `undefined`: a snapshot from before we stored that number. */
+function nullableDelta(from: number | null = null, to: number | null = null): NullableDelta {
   return from === null || to === null ? { from, to, change: null } : delta(from, to);
 }
 
@@ -156,12 +169,26 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const newly = to.findings.filter((f) => !fromIds.has(f.id));
   const persisting = to.findings.filter((f) => fromIds.has(f.id));
 
-  const scoreChange = to.healthScore - from.healthScore;
+  const sameScoring = from.scoreVersion === to.scoreVersion;
+  const health = nullableDelta(from.healthScore, to.healthScore);
+  if (!sameScoring) health.change = null;
+  const scoreChange = health.change;
   const indexedChange = to.metrics.indexed - from.metrics.indexed;
-  const clicks = nullableDelta(from.metrics.clicks28d, to.metrics.clicks28d);
+  // Numbers that leave out different subdomains are not about the same site.
+  const counted = (s: Snapshot) => (s.hostsLeftOut ?? []).map((h) => h.host).sort().join();
+  const sameHosts = counted(from) === counted(to);
+  const traffic = (a?: number | null, b?: number | null): NullableDelta => {
+    const d = nullableDelta(a, b);
+    return sameHosts ? d : { ...d, change: null };
+  };
+  const clicks = traffic(from.metrics.clicks28d, to.metrics.clicks28d);
 
   const parts: string[] = [];
-  if (scoreChange !== 0) {
+  if (!sameScoring) {
+    parts.push("Health grades are not comparable because the scoring method changed");
+  } else if (scoreChange === null) {
+    parts.push("No health comparison is available because at least one report has no grade");
+  } else if (scoreChange !== 0) {
     parts.push(`Health ${scoreChange > 0 ? "up" : "down"} ${Math.abs(scoreChange)} pts (${from.healthScore}→${to.healthScore}, grade ${from.grade}→${to.grade})`);
   } else {
     parts.push(`Health unchanged at ${to.healthScore} (grade ${to.grade})`);
@@ -169,11 +196,12 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (indexedChange !== 0) parts.push(`${indexedChange > 0 ? "+" : ""}${indexedChange} indexed pages`);
   if (resolved.length > 0) parts.push(`${resolved.length} issue${resolved.length > 1 ? "s" : ""} resolved`);
   if (newly.length > 0) parts.push(`${newly.length} new issue${newly.length > 1 ? "s" : ""}`);
+  if (!sameHosts) parts.push("Search traffic is not comparable because different subdomains were left out (hostsLeftOut)");
   if (clicks.change) parts.push(`${clicks.change > 0 ? "+" : ""}${clicks.change} clicks (28d)`);
 
   const headline =
     parts.length > 1 || scoreChange !== 0 || resolved.length || newly.length || indexedChange
-      ? parts.join("; ") + "."
+      ? parts.join(". ") + "."
       : `No measurable change between ${from.date} and ${to.date}.`;
 
   return {
@@ -181,13 +209,16 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
     from: { date: from.date, capturedAt: from.capturedAt },
     to: { date: to.date, capturedAt: to.capturedAt },
     headline,
-    healthScore: { ...delta(from.healthScore, to.healthScore), grade: { from: from.grade, to: to.grade } },
+    healthScore: { ...health, grade: { from: from.grade, to: to.grade } },
+    hostsLeftOut: { from: from.hostsLeftOut, to: to.hostsLeftOut },
     metrics: {
       indexed: delta(from.metrics.indexed, to.metrics.indexed),
       notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),
       inspected: delta(from.metrics.inspected, to.metrics.inspected),
       clicks28d: clicks,
-      impressions28d: nullableDelta(from.metrics.impressions28d, to.metrics.impressions28d),
+      impressions28d: traffic(from.metrics.impressions28d, to.metrics.impressions28d),
+      aiClicks28d: traffic(from.metrics.aiClicks28d, to.metrics.aiClicks28d),
+      aiImpressions28d: traffic(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
     },
     issues: { resolved, new: newly, persisting },
   };

@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import type { CheerioAPI } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
 import { FETCH_TIMEOUT_MS } from "./util/web.js";
+import { detectPlatform, editsInMenus, stepsFor } from "./platforms.js";
 
 const require = createRequire(import.meta.url);
 
@@ -33,6 +34,7 @@ export interface AuditResult {
     h1Count: number;
     wordCount: number;
     framework: string | null;
+    platform: string | null;
     analytics: { ga4: string | null; gtm: string | null; universal: string | null };
     jsonLdTypes: string[];
     imagesMissingAlt: number;
@@ -72,7 +74,6 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
   Recipe: ["name", "image"],
   Event: ["name", "startDate"],
   JobPosting: ["title", "datePosted"],
-  FAQPage: ["mainEntity"],
   BreadcrumbList: ["itemListElement"],
   Organization: ["name"],
   LocalBusiness: ["name"],
@@ -82,6 +83,24 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
 /** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow. */
 export function hasRobotsDirective(value: string, directive: "noindex" | "nofollow"): boolean {
   return value.includes(directive) || /(^|,)\s*none\s*(,|$)/.test(value);
+}
+
+/** The part of an X-Robots-Tag header Google obeys: a rule after another crawler's name ("bingbot: noindex") is not for Google. */
+export function rulesForGoogle(header: string | null): string | null {
+  let ours = true;
+  const kept: string[] = [];
+  for (const part of (header ?? "").split(",")) {
+    const name = /^\s*([\w-]+)\s*:/.exec(part)?.[1].toLowerCase();
+    const forBot = name && !/^(max-|unavailable_after$)/.test(name);
+    if (forBot) ours = name === "googlebot";
+    if (ours) kept.push((forBot ? part.slice(part.indexOf(":") + 1) : part).trim());
+  }
+  return kept.filter(Boolean).join(", ") || null;
+}
+
+/** `nosnippet` or `max-snippet:0`: Google then shows no text, and may not use the page in AI Overviews or AI Mode. */
+export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string | null }): boolean {
+  return [p.metaRobots, p.xRobotsTag].some((v) => /\bnosnippet\b|\bmax-snippet\s*:\s*0(?!\d)/i.test(v ?? ""));
 }
 
 /** Parsed on-page signals shared by auditPage and the site crawler. */
@@ -100,6 +119,7 @@ export interface PageSignals {
   hasViewport: boolean;
   htmlLang: string | null;
   framework: string | null;
+  platform: string | null; // the website builder, e.g. Wix
   analytics: { ga4: string | null; gtm: string | null; universal: string | null };
   consentHint: boolean; // a consent banner / CMP was detected in the HTML
   openGraph: Record<string, string | null>;
@@ -130,6 +150,7 @@ export function analyzeHtml(
   const $ = load(html);
   const analytics = detectAnalytics(html);
   const framework = detectFramework(html, $);
+  const platform = detectPlatform(html, opts.url);
   // A consent banner / CMP means analytics may be consent-gated (loads only after
   // the user accepts), so a static-HTML "no tag" reading can be a false negative.
   const consentHint =
@@ -247,6 +268,7 @@ export function analyzeHtml(
     hasViewport,
     htmlLang,
     framework,
+    platform,
     analytics,
     consentHint,
     openGraph,
@@ -352,7 +374,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     return emptyResult(rawUrl, finalUrl, status, findings);
   }
 
-  const sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: res.headers.get("x-robots-tag") });
+  const sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: rulesForGoogle(res.headers.get("x-robots-tag")) });
 
   // --- title ---
   if (!sig.title) {
@@ -381,11 +403,15 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     add("critical", "robots:noindex", "This page has a 'noindex' instruction", "A noindex instruction tells Google to keep this page out of search entirely.", "Remove the noindex if you want this page to rank.", src);
   }
 
+  if (!sig.noindex && hidesFromAi(sig)) {
+    add("warning", "robots:nosnippet", "This page forbids Google to quote it", "With nosnippet or max-snippet:0, Google shows no description under the link and may not use the page in AI Overviews or AI Mode.", "Remove it if you want the page quoted and cited. To hide one passage only, put data-nosnippet on that element.", [sig.metaRobots, sig.xRobotsTag].filter(Boolean).join(" | "));
+  }
+
   // --- headings ---
   if (sig.h1Count === 0) {
     add("warning", "h1:missing", "No H1 heading", "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1>.");
   } else if (sig.h1Count > 1) {
-    add("info", "h1:multiple", `${sig.h1Count} H1 headings`, "Multiple H1s can dilute the page's main topic signal.", "Prefer a single H1, with H2/H3 for subsections.");
+    add("info", "h1:multiple", `${sig.h1Count} H1 headings`, "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 and use H2 or H3 for the rest.");
   }
 
   // --- viewport (mobile) ---
@@ -408,7 +434,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   // --- structured data ---
   if (sig.jsonLdTypes.length === 0 && sig.schemaInvalid === 0) {
-    add("info", "schema:none", "No structured data (schema.org)", "Structured data makes you eligible for rich results and helps AI engines understand and cite you.", "Add JSON-LD for the page type (Article, Product, FAQ, etc.).");
+    add("info", "schema:none", "No structured data (schema.org)", "Structured data makes a page eligible for rich results, such as prices, ratings or event dates under the link. Google says AI Overviews and AI Mode do not need it.", "Add JSON-LD if a type Google supports fits the page (Article, Product, Event, LocalBusiness, BreadcrumbList, ...). FAQ markup no longer shows anything in Google.");
   }
   if (sig.schemaInvalid > 0) {
     add("warning", "schema:invalid", `${sig.schemaInvalid} structured-data block${sig.schemaInvalid > 1 ? "s are" : " is"} invalid JSON`, "Google silently ignores structured data it can't parse, so you get zero rich-result benefit from it — and don't find out.", "Fix the JSON syntax in your JSON-LD <script> tags (validate with Google's Rich Results Test).");
@@ -429,28 +455,32 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   // --- content depth ---
   if (sig.wordCount < 300) {
-    add("warning", "content:thin", `Thin content (~${sig.wordCount} words)`, "Very short pages are often judged low-value and left unindexed ('Crawled - currently not indexed').", "Expand with genuinely useful, original content.");
+    add("info", "content:thin", `Little text in the HTML (~${sig.wordCount} words)`, "Google has no ideal page length, but a page that says little of its own is often left out of the index. If the page shows more text than this, it is added by scripts, and other crawlers may not see it.", "Check that the page answers what a visitor came for with something only you can say. Don't add words for length alone.");
   }
 
   // --- analytics tag ---
-  if (!sig.analytics.ga4 && !sig.analytics.gtm && !sig.analytics.universal) {
-    if (sig.consentHint) {
+  if (!sig.analytics.ga4 && !sig.analytics.gtm) {
+    if (sig.analytics.universal) {
+      add("warning", "analytics:retired", "The Google Analytics tag on this page no longer works", "This is a Universal Analytics tag. Google switched that version off in July 2023, so visits may not be counted at all.", "Create a Google Analytics 4 property and put its G- tag in place of the old one. If GA4 is loaded another way, only remove the old tag.", sig.analytics.universal);
+    } else if (sig.consentHint) {
       add("info", "analytics:consent-gated", "No analytics tag in the initial HTML (a consent banner was detected)", "A consent/cookie banner is present, so a GA4 tag may load only after the visitor accepts — which a static HTML check like this can't see. It may already be working.", "Verify in a browser: accept the banner, then check for a gtag/collect request in the Network tab (or Tag Assistant). Only add a tag if none fires.");
     } else {
       add("info", "analytics:missing", "No Google Analytics tag found in the HTML", "No GA4/GTM tag is in the served HTML. If you inject it via GTM or client-side JS it may still fire — a static check can't confirm that.", "If the page truly has no analytics, add the GA4 tag (gtag.js). Otherwise verify it fires in the browser (Network tab / Tag Assistant).");
     }
   }
 
-  // --- attach framework-aware fix snippets (emitted as data for any harness) ---
+  // --- attach the fix as data: clicks for a website builder, a code snippet for the rest ---
   for (const f of findings) {
-    const fix = fixFor(f.id, sig.framework);
+    const steps = stepsFor(f.id, sig.platform);
+    const fix = editsInMenus(sig.platform) ? undefined : fixFor(f.id, sig.framework);
+    if (steps) f.steps = steps;
     if (fix) f.fix = fix;
   }
 
   // --- score ---
   let score = 100;
   for (const f of findings) score -= f.severity === "critical" ? 15 : f.severity === "warning" ? 6 : 2;
-  score = Math.max(0, Math.min(100, score));
+  score = Math.max(0, Math.min(findings.some((f) => f.severity === "critical") ? 84 : 100, score)); // no A with a critical finding
   const grade = score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : score >= 40 ? "D" : "F";
 
   return {
@@ -471,6 +501,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
       h1Count: sig.h1Count,
       wordCount: sig.wordCount,
       framework: sig.framework,
+      platform: sig.platform,
       analytics: sig.analytics,
       jsonLdTypes: sig.jsonLdTypes,
       imagesMissingAlt: sig.imagesMissingAlt,
@@ -511,6 +542,7 @@ function emptyResult(url: string, finalUrl: string, status: number, findings: Fi
       h1Count: 0,
       wordCount: 0,
       framework: null,
+      platform: null,
       analytics: { ga4: null, gtm: null, universal: null },
       jsonLdTypes: [],
       imagesMissingAlt: 0,

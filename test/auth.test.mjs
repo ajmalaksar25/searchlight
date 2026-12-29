@@ -54,6 +54,47 @@ test("sign-in ignores a callback it did not start", { timeout: 10000 }, async ()
   assert.equal(result.scope, "s1", "reports what Google granted, not what was asked for");
 });
 
+test("the client file given at the first sign-in is remembered", () => {
+  const keep = process.env.SEARCHLIGHT_OAUTH_CLIENT_ID;
+  delete process.env.SEARCHLIGHT_OAUTH_CLIENT_ID;
+  const file = `${fake.home}/client_secret_download.json`;
+  const saved = `${fake.home}/client.json`;
+  try {
+    fs.writeFileSync(file, JSON.stringify({ installed: { client_id: "mine", client_secret: "s" } }));
+    auth.saveClientFile(file);
+    fs.rmSync(file); // people clean up their downloads
+    assert.equal(auth.clientAvailable(), true);
+    assert.equal(JSON.parse(fs.readFileSync(saved)).installed.client_id, "mine");
+    if (process.platform !== "win32") assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
+    fs.writeFileSync(file, "{}");
+    assert.throws(() => auth.saveClientFile(file), /Desktop app/);
+    assert.equal(JSON.parse(fs.readFileSync(saved)).installed.client_id, "mine", "a wrong file replaces nothing");
+  } finally {
+    process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = keep;
+    fs.rmSync(saved, { force: true });
+  }
+});
+
+test("a client file chosen in Claude Desktop is kept after the first sign-in", { timeout: 10000 }, async () => {
+  const { SEARCHLIGHT_OAUTH_CLIENT_ID: id } = process.env;
+  const file = `${fake.home}/chosen.json`;
+  fs.writeFileSync(file, JSON.stringify({ installed: { client_id: "chosen", client_secret: "s" } }));
+  delete process.env.SEARCHLIGHT_OAUTH_CLIENT_ID;
+  process.env.SEARCHLIGHT_OAUTH_CREDENTIALS = file;
+  try {
+    google.auth.OAuth2.prototype.getToken = async () => ({ tokens: { access_token: "a", refresh_token: "r", scope: "s1" } });
+    const { done, state, callback } = await beginLogin();
+    await fetch(`${callback}?code=mine&state=${state}`);
+    await done;
+    fs.rmSync(file);
+    assert.equal(auth.clientAvailable(), true);
+  } finally {
+    process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = id;
+    delete process.env.SEARCHLIGHT_OAUTH_CREDENTIALS;
+    fs.rmSync(`${fake.home}/client.json`, { force: true });
+  }
+});
+
 test("a declined sign-in closes its local server", { timeout: 10000 }, async () => {
   const { done, state, callback } = await beginLogin();
   await fetch(`${callback}?error=access_denied&state=${state}`);

@@ -1,4 +1,4 @@
-import { pagespeedApiKey } from "./keys.js";
+import { PAGESPEED_STEPS, pagespeedApiKey } from "./keys.js";
 import type { Severity, Finding } from "./diagnose.js";
 
 /**
@@ -49,18 +49,20 @@ function verdict(metric: "lcp" | "inp" | "cls", value: number): Severity {
 
 export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "mobile"): Promise<SpeedResult> {
   const key = pagespeedApiKey();
-  if (!key) {
-    throw new Error(
-      "No PageSpeed key configured. Set SEARCHLIGHT_PAGESPEED_API_KEY (or run `npm run keys:sync` after adding it to .env)."
-    );
-  }
+  if (!key) throw new Error(PAGESPEED_STEPS);
   const endpoint =
     `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=${strategy}` +
     `&category=performance&url=${encodeURIComponent(url)}&key=${key}`;
   const res = await fetch(endpoint);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw new Error(`PageSpeed API ${res.status}: ${body.slice(0, 200)}`);
+    let said = body.slice(0, 200);
+    try {
+      said = JSON.parse(body).error.message;
+    } catch {
+      /* not Google's JSON error */
+    }
+    throw new Error(`Google could not measure this page (PageSpeed API ${res.status}): ${said}`);
   }
   const data: any = await res.json();
 
@@ -136,7 +138,7 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
     const v = verdict("inp", inp);
     if (v !== "good")
       add(v, "cwv:inp", `Interaction delay is high (INP ${inp}ms, from real users)`,
-        "INP measures how quickly the page responds to taps/clicks — a decisive ranking signal in 2026.",
+        "INP measures how quickly the page responds to taps and clicks. It is one of Google's three page experience measures.",
         "Reduce heavy JavaScript and long tasks on the main thread.");
   }
   const clsVal = hasData ? cls : lab.cls;
@@ -144,7 +146,7 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
     const v = verdict("cls", clsVal);
     if (v !== "good")
       add(v, "cwv:cls", `Layout shifts as it loads (CLS ${clsVal.toFixed(2)}, from ${src})`,
-        "CLS measures content jumping around while loading — frustrating and penalized.",
+        "CLS measures content jumping around while the page loads, which makes people tap the wrong thing.",
         "Set explicit width/height on images and reserve space for ads/embeds.");
   }
   if (lab.performanceScore != null && lab.performanceScore < 50) {

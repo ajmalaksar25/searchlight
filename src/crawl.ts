@@ -1,7 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
-import { analyzeHtml, hasRobotsDirective } from "./audit.js";
-import { FETCH_TIMEOUT_MS, fetchText, extractLocs, parseRobotsGroups, robotsBlocks } from "./util/web.js";
+import { analyzeHtml, hasRobotsDirective, rulesForGoogle } from "./audit.js";
+import { boundaryFor, requestSignal, fetchText, extractLocs, parseRobotsGroups, robotsBlocks } from "./util/web.js";
+export { boundaryFor };
 
 /**
  * Direct-fetch recursive site crawler. Unlike coverage.ts (which inspects URLs
@@ -14,14 +16,15 @@ import { FETCH_TIMEOUT_MS, fetchText, extractLocs, parseRobotsGroups, robotsBloc
  * homepage (so a fresh, never-submitted site isn't thin) unioned with the
  * GSC-derived candidate set when available. Bounded + resumable across calls so
  * long crawls advance in batches (mirrors refreshCoverage). Feeds site_audit and
- * crawl-aware diagnose_site. See ROADMAP §P1.
+ * crawl-aware diagnose_site.
  */
 
 const UA = "searchlight site crawler";
-const CRAWL_CAP = 5000; // ceiling on total pages per site (may overshoot by <CONCURRENCY)
+const CRAWL_CAP = 5000;
 const DEFAULT_MAX_PAGES = 150; // pages fetched per run (resumable)
 const CONCURRENCY = 6;
 const MAX_REDIRECT_HOPS = 8;
+const MAX_CHILD_SITEMAPS = 1000; // of one sitemap index; Google itself allows 50,000
 
 export interface RedirectHop {
   url: string;
@@ -42,6 +45,7 @@ export interface CrawlRecord {
   metaDescription?: string | null;
   h1Count?: number;
   imagesNoAlt?: string[];
+  platform?: string; // the website builder, when recognised
   canonical: string | null;
   metaRobots: string | null;
   noindex: boolean; // meta robots OR X-Robots-Tag
@@ -66,9 +70,23 @@ interface CrawlState {
   /** robots.txt rules (User-agent: *) keyed by origin host. */
   robots: RobotsMap;
   origins: string[];
+  pendingSeeds?: Seed[];
+  /** What this crawl could not take in, in words, so that "complete" is not claimed for part of a site. */
+  leftOut?: string[];
+  /** Runs in a row that ended on the same sitemap or robots.txt without getting anywhere. */
+  stalled?: number;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+type Seed =
+  | { kind: "robots"; origin: string }
+  | { kind: "google" }
+  | { kind: "sitemap"; url: string; depth: number };
+
+interface Sitemap {
+  pages: string[];
+  children: string[];
+  more: number; // child sitemaps beyond the limit
+}
 
 // ---------- URL helpers ----------
 
@@ -89,35 +107,6 @@ function hostOf(url: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Same-site predicate. URL-prefix props => same host; domain props => host or any subdomain. */
-function boundaryFor(siteUrl: string): (url: string) => boolean {
-  if (siteUrl.startsWith("sc-domain:")) {
-    const d = siteUrl.slice("sc-domain:".length).toLowerCase();
-    return (url) => {
-      const h = hostOf(url);
-      return !!h && (h === d || h.endsWith("." + d));
-    };
-  }
-  let host = "";
-  let prefix = "/";
-  try {
-    const u = new URL(siteUrl);
-    host = u.host.toLowerCase();
-    prefix = u.pathname; // path-scoped URL-prefix props stay within their path
-  } catch {
-    return () => false;
-  }
-  return (url) => {
-    if (hostOf(url) !== host) return false;
-    if (prefix === "/") return true;
-    try {
-      return new URL(url).pathname.startsWith(prefix);
-    } catch {
-      return false;
-    }
-  };
 }
 
 function originsFor(siteUrl: string): string[] {
@@ -166,41 +155,30 @@ function isDisallowed(url: string, robots: RobotsMap): boolean {
 // ---------- fetch helpers ----------
 
 /** Fetch an origin's robots.txt, remember its rules, and return its sitemaps. Throws if unreadable. */
-async function loadRobots(origin: string, robots: RobotsMap): Promise<string[]> {
+async function loadRobots(origin: string, robots: RobotsMap, budget?: AbortSignal): Promise<string[]> {
   const host = hostOf(origin) ?? origin;
   robots[host] = { disallow: [], allow: [] };
-  const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA));
+  const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA, budget));
   robots[host] = { disallow, allow };
   return sitemaps;
 }
 
+async function readSitemap(url: string, budget?: AbortSignal): Promise<Sitemap> {
+  const xml = await fetchText(url, UA, budget);
+  const locs = extractLocs(xml).map((loc) => normalize(loc, url)).filter((u): u is string => !!u);
+  return /<sitemapindex[\s>]/i.test(xml)
+    ? { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS) }
+    : { pages: locs, children: [], more: 0 };
+}
+
 /** Fetch a sitemap (one level of sitemap-index expansion) and add same-site page URLs. */
 export async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: (u: string) => boolean): Promise<void> {
-  let xml: string;
-  try {
-    xml = await fetchText(sitemapUrl, UA);
-  } catch {
-    return;
-  }
-  const add = (locs: string[]) => {
-    for (const loc of locs) {
-      const u = normalize(loc, sitemapUrl);
-      if (u && inSite(u)) into.add(u);
-    }
-  };
-  const locs = extractLocs(xml);
-  if (/<sitemapindex[\s>]/i.test(xml)) {
-    for (const child of locs.slice(0, 50)) {
-      let childXml: string;
-      try {
-        childXml = await fetchText(child, UA);
-      } catch {
-        continue;
-      }
-      add(extractLocs(childXml));
-    }
-  } else {
-    add(locs);
+  const queue = [sitemapUrl];
+  for (const url of queue) {
+    const map = await readSitemap(url).catch(() => null);
+    if (!map) continue;
+    if (url === sitemapUrl && queue.length === 1) queue.push(...map.children);
+    for (const page of map.pages) if (inSite(page)) into.add(page);
   }
 }
 
@@ -222,7 +200,7 @@ const bareHost = (url: string) => hostOf(url)?.replace(/^www\./, "");
  * Fetch a URL following redirects MANUALLY so the full hop chain is captured.
  * A hop that leaves the site is recorded, not requested.
  */
-async function fetchFollowing(url: string, inSite: (u: string) => boolean): Promise<FetchResult> {
+async function fetchFollowing(url: string, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<FetchResult> {
   const chain: RedirectHop[] = [];
   let current = url;
   const failed = (e: unknown): FetchResult => ({
@@ -241,14 +219,14 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean): Prom
       res = await fetch(current, {
         redirect: "manual",
         headers: { "User-Agent": UA },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: requestSignal(budget),
       });
     } catch (e) {
       return failed(e);
     }
     const status = res.status;
     const contentType = res.headers.get("content-type");
-    const xRobotsTag = res.headers.get("x-robots-tag");
+    const xRobotsTag = rulesForGoogle(res.headers.get("x-robots-tag"));
     if (status >= 300 && status < 400) {
       const location = res.headers.get("location");
       chain.push({ url: current, status, location });
@@ -258,7 +236,10 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean): Prom
         // genuine cycle (self-redirect or A->B->A)
         return { status, finalUrl: next, chain, loop: true, contentType, xRobotsTag, body: "" };
       }
-      if (!inSite(next) && bareHost(next) !== bareHost(url)) {
+      // Allow www/apex changes only when the new path is still in scope.
+      const sameHost = new URL(next);
+      sameHost.host = new URL(url).host;
+      if (!inSite(next) && (bareHost(next) !== bareHost(url) || !inSite(sameHost.href))) {
         return { status, finalUrl: next, chain, loop: false, contentType, xRobotsTag, body: "" };
       }
       current = next;
@@ -322,6 +303,7 @@ function analyze(
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;
     rec.imagesNoAlt = sig.imagesNoAlt;
+    if (sig.platform) rec.platform = sig.platform;
     rec.canonical = sig.canonical;
     rec.metaRobots = sig.metaRobots;
     rec.noindex = sig.noindex;
@@ -343,9 +325,10 @@ export function loadCrawl(siteUrl: string): CrawlCache {
 }
 
 /** When the latest crawl last ran, and whether it visited everything it found. */
-export function crawlStatus(siteUrl: string): { crawledAt?: string; done: boolean } {
+export function crawlStatus(siteUrl: string): { crawledAt?: string; done: boolean; remaining: number } {
   const state = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null);
-  return { crawledAt: state?.lastRunAt, done: !!state?.done && state.frontier.length === 0 };
+  const remaining = state?.frontier.length ?? 0;
+  return { crawledAt: state?.lastRunAt, done: !!state?.done && !remaining && !state.pendingSeeds?.length, remaining };
 }
 
 export interface PreviousCrawl {
@@ -383,10 +366,66 @@ export interface CrawlProgress {
 export interface CrawlOptions {
   maxPages?: number; // pages to fetch THIS run
   reset?: boolean; // discard prior crawl + start fresh
+  timeBudgetMs?: number; // unlimited unless the caller sets a deadline
+}
+
+const seedUrl = (s: Seed) => (s.kind === "sitemap" ? s.url : s.kind === "robots" ? `${s.origin}/robots.txt` : "Search Console");
+
+/** Save the remaining sitemap files as well as the pages they supplied. */
+async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal) {
+  const pending = state.pendingSeeds;
+  if (!pending?.length) return;
+  const seeds = new Set(state.frontier.map((item) => item.url));
+  const maps = new Set(pending.flatMap((s) => s.kind === "sitemap" ? [s.url] : []));
+  const enqueue = (url: string, depth = 0) => {
+    if (maps.has(url)) return;
+    maps.add(url);
+    pending.push({ kind: "sitemap", url, depth });
+  };
+  while (pending.length && !budget?.aborted) {
+    const seed = pending[0];
+    if (seed.kind === "robots") {
+      let sitemaps: string[] = [];
+      let missing = false;
+      try {
+        sitemaps = await loadRobots(seed.origin, state.robots, budget);
+      } catch (e) {
+        missing = seed.origin !== state.origins[0] && e instanceof TypeError;
+      }
+      if (budget?.aborted) break;
+      if (!missing) {
+        seeds.add(seed.origin + "/");
+        for (const url of sitemaps) enqueue(url);
+        enqueue(seed.origin + "/sitemap.xml");
+      }
+    } else if (seed.kind === "google") {
+      const sitemaps = new Set<string>();
+      // A Google client may still be signing in when the HTTP request is cancelled.
+      const request = collectCandidates(siteUrl, sitemaps, budget).catch(() => []);
+      const candidates = await (budget ? Promise.race([
+        request,
+        new Promise<string[]>((resolve) => budget.addEventListener("abort", () => resolve([]), { once: true })),
+      ]) : request);
+      if (budget?.aborted) break;
+      for (const url of sitemaps) enqueue(url);
+      for (const url of candidates) seeds.add(normalize(url, siteUrl) ?? url);
+    } else {
+      const map = await readSitemap(seed.url, budget).catch(() => null);
+      if (budget?.aborted) break;
+      if (map) {
+        for (const url of map.pages) if (inSite(url)) seeds.add(url);
+        if (seed.depth < 2) for (const url of map.children) enqueue(url, seed.depth + 1);
+        if (map.more) (state.leftOut ??= []).push(`${map.more} more sitemaps listed in ${seed.url} were not read.`);
+      }
+    }
+    pending.shift();
+  }
+  state.frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
 }
 
 /** Advance (or start) the crawl by up to maxPages this run. Resumable across calls. */
 export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promise<CrawlProgress> {
+  const budget = opts.timeBudgetMs === undefined ? undefined : AbortSignal.timeout(opts.timeBudgetMs);
   const maxPages = Math.max(1, Math.min(opts.maxPages ?? DEFAULT_MAX_PAGES, CRAWL_CAP));
   const inSite = boundaryFor(siteUrl);
 
@@ -397,50 +436,41 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
 
   let seededThisRun = false;
   if (!state || !state.seededAt) {
-    // --- seed: direct (homepage + sitemap + robots Sitemap:) ∪ GSC candidates ---
-    const seeds = new Set<string>();
-    const robots: RobotsMap = {};
     const origins = originsFor(siteUrl);
-    if (!siteUrl.startsWith("sc-domain:")) seeds.add(siteUrl); // path-scoped prefix root
-    for (const o of origins) {
-      let sitemaps: string[] = [];
-      try {
-        sitemaps = await loadRobots(o, robots);
-      } catch (e) {
-        // fetch throws TypeError when it can't connect: the guessed www host doesn't exist.
-        if (o !== origins[0] && e instanceof TypeError) continue;
-      }
-      seeds.add(o + "/");
-      for (const sm of sitemaps) await addSitemap(sm, seeds, inSite);
-      await addSitemap(o + "/sitemap.xml", seeds, inSite);
-    }
-    try {
-      for (const u of await collectCandidates(siteUrl)) seeds.add(normalize(u, siteUrl) ?? u);
-    } catch {
-      /* GSC unavailable — direct seeds still drive the crawl */
-    }
-    const frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
-    state = { seededAt: new Date().toISOString(), done: false, frontier, robots, origins };
+    const pendingSeeds: Seed[] = origins.map((origin) => ({ kind: "robots", origin }));
+    pendingSeeds.push({ kind: "google" });
+    const frontier = siteUrl.startsWith("sc-domain:") ? [] : [{ url: siteUrl, depth: 0 }];
+    state = { seededAt: new Date().toISOString(), done: false, frontier, robots: {}, origins, pendingSeeds };
     cache = {};
     seededThisRun = true;
   }
-
+  const waitingFor = !seededThisRun && state.pendingSeeds?.length ? seedUrl(state.pendingSeeds[0]) : null;
+  await seedCrawl(siteUrl, state, inSite, budget);
+  state.stalled = budget?.aborted && state.pendingSeeds?.length && seedUrl(state.pendingSeeds[0]) === waitingFor ? (state.stalled ?? 0) + 1 : 0;
+  state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url]);
   const queued = new Set(state.frontier.map((f) => f.url));
   let crawledThisRun = 0;
-  let skippedByRobots = 0;
+  const skipped = new Set<string>(); // by robots.txt
   let errors = 0;
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
-  while (state.frontier.length > 0 && crawledThisRun < maxPages && total < CRAWL_CAP) {
+  while (!budget?.aborted && state.frontier.length > 0 && crawledThisRun < maxPages && total < CRAWL_CAP) {
     const batch: { url: string; depth: number }[] = [];
-    while (state.frontier.length > 0 && batch.length < CONCURRENCY && crawledThisRun + batch.length < maxPages) {
-      const item = state.frontier.shift()!;
-      queued.delete(item.url);
-      if (cache[item.url]) continue; // already crawled
+    const batchSize = Math.min(CONCURRENCY, maxPages - crawledThisRun, CRAWL_CAP - total);
+    while (state.frontier.length && batch.length < batchSize) {
+      const item = state.frontier[0];
       const host = hostOf(item.url);
-      if (host && !state.robots[host]) await loadRobots(new URL(item.url).origin, state.robots).catch(() => {});
+      if (host && !state.robots[host]) {
+        await loadRobots(new URL(item.url).origin, state.robots, budget).catch(() => {});
+        if (budget?.aborted) {
+          delete state.robots[host]; // retry before visiting this host
+          break;
+        }
+      }
+      state.frontier.shift();
       if (isDisallowed(item.url, state.robots)) {
-        skippedByRobots++;
+        queued.delete(item.url);
+        skipped.add(item.url);
         continue;
       }
       batch.push(item);
@@ -448,10 +478,16 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     if (batch.length === 0) continue;
 
     const t0 = Date.now();
-    const results = await Promise.all(
-      batch.map((item) => fetchFollowing(item.url, inSite).then((fr) => analyze(item.url, item.depth, fr, inSite)))
-    );
+    const results = await Promise.all(batch.map(async (item) => {
+      if (budget?.aborted) return null;
+      const fr = await fetchFollowing(item.url, inSite, budget);
+      return budget?.aborted ? null : analyze(item.url, item.depth, fr, inSite);
+    }));
+    // A budget interruption isn't a fetch error. Keep these URLs queued at their original depth.
+    state.frontier.unshift(...batch.filter((_, i) => !results[i]));
     for (const rec of results) {
+      if (!rec) continue;
+      queued.delete(rec.url);
       if (!cache[rec.url]) total++;
       cache[rec.url] = rec;
       crawledThisRun++;
@@ -461,17 +497,24 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       const next = rec.redirectChain.length > 0 && inSite(rec.finalUrl) ? [rec.finalUrl, ...discovered] : discovered;
       for (const link of next) {
         if (cache[link] || queued.has(link)) continue;
-        if (total + queued.size >= CRAWL_CAP) break;
+        // Left here, or thousands of blocked addresses would fill the queue and push out pages that can be read.
+        if (isDisallowed(link, state.robots)) {
+          skipped.add(link);
+          continue;
+        }
+        if (total + queued.size > CRAWL_CAP) break; // retain an overflow URL so a capped crawl stays a sample
         state.frontier.push({ url: link, depth: rec.depth + 1 });
         queued.add(link);
       }
     }
     const elapsed = Date.now() - t0;
-    if (state.frontier.length > 0 && crawledThisRun < maxPages && elapsed < 600) await sleep(600 - elapsed);
+    if (!budget?.aborted && state.frontier.length && crawledThisRun < maxPages && elapsed < 600) {
+      await sleep(600 - elapsed, undefined, { signal: budget }).catch(() => {});
+    }
   }
 
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
-  state.done = state.frontier.length === 0 || capped;
+  state.done = !state.pendingSeeds?.length && (state.frontier.length === 0 || capped);
   state.lastRunAt = new Date().toISOString();
   if (opts.reset) keepPrevious(siteUrl);
   writeSiteJson(siteUrl, "crawl.json", cache);
@@ -493,14 +536,17 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     totalCrawled: Object.keys(cache).length,
     frontierRemaining: state.frontier.length,
     done: state.done,
-    skippedByRobots,
+    skippedByRobots: skipped.size,
     errors,
     statusCounts,
     redirectsFound,
     note: capped
       ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
       : state.done
-      ? `Crawl complete — ${Object.keys(cache).length} pages.`
-      : `${state.frontier.length} URLs still queued — run crawl_site again to continue (up to ${CRAWL_CAP} pages total).`,
+      ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? [])].join(" ")
+      : state.stalled
+      ? `No progress: ${seedUrl(state.pendingSeeds![0])} takes longer to load than this call allows. Call crawl_site again with a larger timeBudgetSeconds (up to 50).`
+      : `${budget?.aborted ? "Time limit reached. " : ""}Progress saved. Call crawl_site again to continue: ` +
+        `${state.frontier.length} page${state.frontier.length === 1 ? "" : "s"} left${state.pendingSeeds?.length ? " so far. Still discovering URLs" : ""}.`,
   };
 }

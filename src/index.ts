@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { login, logout, hasToken, TOKEN_PATH, scopes, grantedScopes, setupState } from "./auth.js";
+import { login, logout, hasToken, saveClientFile, TOKEN_PATH, scopes, grantedScopes, setupState } from "./auth.js";
 import { startServer } from "./server.js";
 import {
   loadConfig,
@@ -14,14 +14,18 @@ import { refreshCoverage } from "./coverage.js";
 import { crawlSite } from "./crawl.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
+import { savePagespeedKey } from "./keys.js";
 import { installSkill } from "./skill-install.js";
 
 const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 
 Usage:
-  searchlight login            Sign in with Google (opens a browser)
+  searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
+  searchlight login [file]     Sign in with Google (opens a browser). The first time, pass the
+                             client_secret JSON file from Google Cloud (see: setup)
   searchlight logout           Remove the stored token
   searchlight status           Show authentication + onboarding status
+  searchlight pagespeed-key <key>  Save a free Google key for page speed checks
   searchlight setup            Guided first-run: what to set up next
   searchlight sites            Manage the property registry:
                              sites list
@@ -69,20 +73,7 @@ function printStatus(): void {
 
 function printSetup(): void {
   const { state, nextStep } = setupState();
-  console.error(`Setup state: ${state}\nNext: ${nextStep}\n`);
-  if (state === "needs_oauth_client") {
-    console.error(
-      [
-        "One-time Google Cloud setup (Tier 0 / bring-your-own):",
-        "  1. Create or pick a project at https://console.cloud.google.com/",
-        "  2. Enable the Google Search Console API (and PageSpeed Insights API).",
-        "  3. OAuth consent screen: External, add yourself as a test user.",
-        "  4. Create an OAuth client ID of type 'Desktop app'.",
-        "  5. Set SEARCHLIGHT_OAUTH_CLIENT_ID and SEARCHLIGHT_OAUTH_CLIENT_SECRET (or SEARCHLIGHT_OAUTH_CREDENTIALS).",
-        "Then run `searchlight login`.",
-      ].join("\n")
-    );
-  }
+  console.error(`Setup state: ${state}\nNext: ${nextStep}`);
 }
 
 function manageSites(args: string[]): void {
@@ -213,16 +204,28 @@ async function crawlSiteCmd(args: string[]): Promise<void> {
   }
 }
 
-function auditSiteCmd(args: string[]): void {
+function auditSiteCmd(args: string[], fixes = false): void {
   const target = args.find((a) => !a.startsWith("--"));
   if (!target) throw new Error("Usage: searchlight audit-site <alias|siteUrl>  (run crawl-site first)");
   const a = siteAudit(resolveAlias(target));
-  console.error(`\n${a.siteUrl} — site audit (${a.grade}, ${a.score}/100)`);
+  console.error(`\n${a.siteUrl} — site audit${a.score === null ? "" : ` (${a.grade}, ${a.score}/100)`}`);
   console.error(`  ${a.headline}`);
-  console.error(`  ${a.crawledPages} pages | ${a.metrics.indexable} indexable | ${a.metrics.broken} broken | ${a.metrics.orphans} orphaned`);
+  console.error(`  ${a.metrics.htmlPages} pages read | ${a.metrics.indexable} indexable | ${a.metrics.broken} broken | ${a.metrics.orphans ?? "not yet known how many"} orphaned`);
   if (a.findings.length) {
     console.error("  Findings (worst first):");
-    for (const f of a.findings) console.error(`   [${f.severity}] ${f.title}`);
+    for (const f of a.findings) {
+      console.error(`   [${f.severity}] ${f.title}`);
+      if (fixes) console.error(`      Fix: ${f.whatToDo}${f.steps ? `\n      In ${f.steps.platform}: ${f.steps.steps}` : ""}`);
+    }
+  }
+}
+
+/** The first thing a new user can run: crawl and audit in one go, without a Google account. */
+async function auditCmd(args: string[]): Promise<void> {
+  await crawlSiteCmd(args);
+  auditSiteCmd(args.filter((a, i) => args[i - 1] !== "--max"), true);
+  if (!hasToken()) {
+    console.error("\nTo add what Google knows (queries, indexing, AI answers), sign in once: run `searchlight setup`.");
   }
 }
 
@@ -258,7 +261,13 @@ async function main(): Promise<void> {
   const cmd = argv[0];
   switch (cmd) {
     case "login":
+      if (argv[1]) saveClientFile(argv[1]);
       await login();
+      break;
+    case "pagespeed-key":
+      if (!argv[1]) throw new Error("Usage: searchlight pagespeed-key <key>");
+      savePagespeedKey(argv[1]);
+      console.error("Saved. Restart your AI app to use it.");
       break;
     case "logout":
       logout();
@@ -278,6 +287,9 @@ async function main(): Promise<void> {
       break;
     case "crawl-site":
       await crawlSiteCmd(argv.slice(1));
+      break;
+    case "audit":
+      await auditCmd(argv.slice(1));
       break;
     case "audit-site":
       auditSiteCmd(argv.slice(1));

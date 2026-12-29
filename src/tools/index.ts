@@ -4,6 +4,7 @@ import { register as diagnostics } from "./diagnostics.js";
 import { register as sites } from "./sites.js";
 import { register as analytics } from "./analytics.js";
 import { register as insights } from "./insights.js";
+import { register as visibility } from "./visibility.js";
 import { register as inspection } from "./inspection.js";
 import { register as coverage } from "./coverage.js";
 import { register as crawl } from "./crawl.js";
@@ -15,6 +16,7 @@ import { register as ga } from "./ga.js";
 import { register as setup } from "./setup.js";
 import { register as snapshot } from "./snapshot.js";
 import { register as sitemaps } from "./sitemaps.js";
+import { register as report } from "./report.js";
 import type { ToolModule } from "./shared.js";
 
 /**
@@ -27,6 +29,7 @@ const MODULES: ToolModule[] = [
   sites,
   analytics,
   insights,
+  visibility,
   inspection,
   coverage,
   crawl,
@@ -38,6 +41,7 @@ const MODULES: ToolModule[] = [
   setup,
   snapshot,
   sitemaps,
+  report,
 ];
 
 export function registerAllTools(server: McpServer, ctx: ToolContext): void {

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { runSearchAnalytics, allSearchRows, rowsToObjects, daysAgo, lastDays } from "../gsc.js";
+import { runSearchAnalytics, allSearchRows, rowsToObjects, lastDays, latestFinalDay } from "../gsc.js";
+import { reportWindows } from "../clientreport.js";
+import { updateCaveat } from "../ranking.js";
+import { siteTrafficScope } from "../traffic.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 export const register: ToolModule = (server, ctx) => {
@@ -30,9 +33,12 @@ export const register: ToolModule = (server, ctx) => {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const dim = dimension ?? "query";
         const minImp = minImpressions ?? 50;
+        const window = lastDays(days ?? 90);
+        const { dimensionFilters, hostsLeftOut } = await siteTrafficScope(resolved, window);
         const data = await allSearchRows({
           siteUrl: resolved,
-          ...lastDays(days ?? 90),
+          ...window,
+          dimensionFilters,
           dimensions: [dim],
         });
         const rows = rowsToObjects([dim], data).filter(
@@ -58,13 +64,20 @@ export const register: ToolModule = (server, ctx) => {
           .filter((r) => r.reasons.length > 0)
           .sort((a, b) => b.opportunityScore - a.opportunityScore)
           .slice(0, limit ?? 25);
+        const largest = data.reduce((max, r) => Math.max(max, r.impressions ?? 0), 0);
+        const label = data.length === 1 ? dim : dim === "query" ? "queries" : "pages";
+        const summary = `Search Console returned ${data.length} ${label}. The minimum is ${minImp} impressions.` +
+          (data.length ? ` The highest count was ${largest}.` : "");
+        const reason = !largest ? "Try a longer period or check again once the site appears in search."
+          : !rows.length ? `None reached the minimum. Try minImpressions of ${Math.max(1, Math.floor(largest / 2))} for early signals.`
+          : "None of the qualifying results ranked 5–20 or had a click rate below 2% in the top ten with at least twice the minimum impressions.";
         return ok({
           siteUrl: resolved,
+          hostsLeftOut,
           analyzed: rows.length,
           opportunities: ranked,
-          note:
-            "Striking-distance rows (pos 5-20) often need stronger on-page relevance or internal links. " +
-            "Low-CTR page-one rows usually need a better title/meta description.",
+          note: !ranked.length ? `${summary} ${reason}` :
+            "For positions 5–20, improve the page or link to it from related pages. For low click rates, review the title and description.",
         });
       } catch (e) {
         return fail(e);
@@ -78,7 +91,8 @@ export const register: ToolModule = (server, ctx) => {
       title: "Compare periods",
       description:
         "Compare the most recent N days against the preceding N days. Returns total clicks/impressions deltas " +
-        "plus the biggest gainers and losers for the chosen dimension.",
+        "plus the biggest gainers and losers for the chosen dimension, and names any Google ranking update that was " +
+        "rolling out in either window.",
       inputSchema: {
         siteUrl: siteUrlOptional,
         dimension: z.enum(["query", "page"]).optional().describe("Default query."),
@@ -92,19 +106,18 @@ export const register: ToolModule = (server, ctx) => {
         const dim = dimension ?? "query";
         const n = days ?? 28;
         const top = limit ?? 10;
-        const { startDate: curStart, endDate: curEnd } = lastDays(n);
-        const prevEnd = daysAgo(2 + n);
-        const prevStart = daysAgo(2 + n + n - 1);
-
-        const curWindow = { siteUrl: resolved, startDate: curStart, endDate: curEnd };
-        const prevWindow = { siteUrl: resolved, startDate: prevStart, endDate: prevEnd };
+        const { window: current, previous } = reportWindows({ days: n }, await latestFinalDay(resolved));
+        const { dimensionFilters, hostsLeftOut, previousHostsLeftOut } = await siteTrafficScope(resolved, current, previous);
+        const curWindow = { siteUrl: resolved, ...current, dimensionFilters };
+        const prevWindow = { siteUrl: resolved, ...previous, dimensionFilters };
         // Totals need their own queries: Google leaves rare queries out of the per-query rows,
         // and counts an impression once per page in the per-page rows.
-        const [cur, prev, curTotal, prevTotal] = await Promise.all([
+        const [cur, prev, curTotal, prevTotal, caveat] = await Promise.all([
           allSearchRows({ ...curWindow, dimensions: [dim] }),
           allSearchRows({ ...prevWindow, dimensions: [dim] }),
           runSearchAnalytics(curWindow),
           runSearchAnalytics(prevWindow),
+          updateCaveat(previous.startDate, current.endDate),
         ]);
 
         const curRows = rowsToObjects([dim], cur);
@@ -136,8 +149,12 @@ export const register: ToolModule = (server, ctx) => {
 
         return ok({
           siteUrl: resolved,
-          windows: { current: [curStart, curEnd], previous: [prevStart, prevEnd] },
+          windows: { current: [current.startDate, current.endDate], previous: [previous.startDate, previous.endDate] },
+          hostsLeftOut,
+          previousHostsLeftOut,
           totals,
+          ...(!totals.impressions.previous && { note: "Google has nothing for the earlier period, so this is not growth: there is nothing to compare with." }),
+          ...caveat,
           gainers: movers.filter((m) => m.clicksDelta > 0).sort((a, b) => b.clicksDelta - a.clicksDelta).slice(0, top),
           losers: movers.filter((m) => m.clicksDelta < 0).sort((a, b) => a.clicksDelta - b.clicksDelta).slice(0, top),
         });

@@ -1,15 +1,17 @@
 import {
   gscClient,
   runSearchAnalytics,
-  allSearchRows,
   lastDays,
   rowsToObjects,
   type AnalyticsRow,
-  type SearchAnalyticsArgs,
 } from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
-import { addSitemap, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
-import { FETCH_TIMEOUT_MS, normKey, robotsBlocks, parseRobotsGroups } from "./util/web.js";
+import { addSitemap, boundaryFor, loadCrawl } from "./crawl.js";
+import type { Steps } from "./platforms.js";
+import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
+import { normKey, robotsBlocks } from "./util/web.js";
+import { blockedCrawlers } from "./aicrawlers.js";
+import { aiTotals } from "./aitraffic.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
@@ -27,14 +29,16 @@ export interface Finding {
   whatToDo: string;
   technical?: string; // for the pros
   fix?: string; // framework-aware code snippet (so any harness gets the fix as data)
+  steps?: Steps; // the same fix as clicks in the site's own builder, for people who can't edit code
   count?: number;
   sampleUrls?: string[];
 }
 
 export interface Diagnosis {
   siteUrl: string;
-  healthScore: number; // 0-100, indicative
-  grade: string;
+  healthScore: number | null;
+  grade: string | null;
+  hostsLeftOut: ExcludedHost[];
   headline: string;
   metrics: {
     indexed: number;
@@ -43,6 +47,8 @@ export interface Diagnosis {
     knownUrls: number;
     clicks28d: number | null; // null = Search Console could not be read
     impressions28d: number | null;
+    aiClicks28d: number | null; // the part of the two above that came from Google's AI answers
+    aiImpressions28d: number | null;
     topQueries: string[];
   };
   triage: {
@@ -129,126 +135,43 @@ const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: str
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-interface Probe {
-  status: number;
-  location?: string;
-  locCount?: number;
-  body?: string; // kept for 200s so callers can parse robots rules / sitemap locs
-}
-
-async function probe(url: string): Promise<Probe> {
-  try {
-    const res = await fetch(url, {
-      redirect: "manual",
-      headers: { "User-Agent": "searchlight" },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-    if (res.status >= 300 && res.status < 400) {
-      return { status: res.status, location: res.headers.get("location") ?? undefined };
-    }
-    if (res.status === 200) {
-      const body = await res.text();
-      return { status: 200, locCount: (body.match(/<loc>/gi) ?? []).length, body };
-    }
-    return { status: res.status };
-  } catch {
-    return { status: 0 };
-  }
-}
-
-function candidateHosts(siteUrl: string): string[] {
-  if (siteUrl.startsWith("sc-domain:")) {
-    const d = siteUrl.slice("sc-domain:".length);
-    return [d, "www." + d];
-  }
-  try {
-    return [new URL(siteUrl).host];
-  } catch {
-    return [];
-  }
-}
-
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host.toLowerCase();
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Subdomains of a domain property that are not part of the site people search for: every page we read there says
- * noindex, no sitemap lists them, and nobody clicked them in 28 days. All three must hold, so a real section that
- * was hidden by mistake is still reported.
- */
-async function hostsLeftOut(
-  siteUrl: string,
-  crawled: CrawlRecord[],
-  sitemapPages: Set<string>
-): Promise<Map<string, { impressions: number }>> {
-  const hidden = new Map<string, { impressions: number }>();
-  if (!siteUrl.startsWith("sc-domain:")) return hidden;
-  const read = crawled.filter((r) => r.status === 200);
-  const open = new Set(read.filter((r) => !r.noindex).map((r) => hostOf(r.url)));
-  const own = new Set([...candidateHosts(siteUrl), ...[...sitemapPages].map(hostOf)]);
-  for (const { url } of read) {
-    const host = hostOf(url);
-    if (!own.has(host) && !open.has(host)) hidden.set(host, { impressions: 0 });
-  }
-  if (hidden.size === 0) return hidden;
-  try {
-    for (const row of await allSearchRows({ siteUrl, ...lastDays(28), dimensions: ["page"] })) {
-      const host = hostOf(row.keys?.[0] ?? "");
-      const seen = hidden.get(host);
-      if (!seen) continue;
-      if (row.clicks) hidden.delete(host);
-      else seen.impressions += row.impressions ?? 0;
-    }
-  } catch {
-    hidden.clear(); // without traffic we can't say that nobody uses it
-  }
-  return hidden;
-}
-
 export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   const findings: Finding[] = [];
 
   // --- live checks: sitemap + robots reachability ---
   const hosts = candidateHosts(siteUrl);
-  let sitemapOk = false;
   let sitemapRedirects = false;
   const readableSitemaps: string[] = [];
   const robotsRules: Record<string, { disallow: string[]; allow: string[] }> = {};
   const robotsBodies: Record<string, string> = {};
   for (const host of hosts) {
-    const sitemapUrls = new Set([`https://${host}/sitemap.xml`]);
-    const rb = await probe(`https://${host}/robots.txt`);
-    if (rb.status === 200 && rb.body) {
-      const pr = parseRobots(rb.body);
-      robotsRules[host] = { disallow: pr.disallow, allow: pr.allow };
-      robotsBodies[host] = rb.body;
-      for (const u of pr.sitemaps) sitemapUrls.add(u);
-    }
-    for (const u of sitemapUrls) {
-      const sm = await probe(u);
-      if (sm.status === 200 && (sm.locCount ?? 0) > 0) {
-        sitemapOk = true;
-        readableSitemaps.push(u);
-      } else if (sm.status >= 300 && sm.status < 400) sitemapRedirects = true;
-    }
-    if ([400, 401, 403].includes(rb.status) || rb.status >= 500) {
+    const { robots: rb, rules, readable, redirects } = await probeSitemaps(host);
+    robotsRules[host] = rules;
+    robotsBodies[host] = rb.body;
+    readableSitemaps.push(...readable);
+    sitemapRedirects ||= redirects;
+    if (rb.status === 401 || rb.status === 403) {
+      findings.push({
+        id: `robots:${host}`,
+        severity: "info",
+        title: `robots.txt on ${host} is refused (HTTP ${rb.status})`,
+        why: "Google treats this as if there were no robots.txt, so it may still read the whole site. Any rules in the file are not seen, though.",
+        whatToDo: `Nothing, if you have no rules. Otherwise make https://${host}/robots.txt open for everyone.`,
+        technical: `Status ${rb.status} on robots.txt for ${host}.`,
+      });
+    } else if (rb.status === 429 || rb.status >= 500) {
       findings.push({
         id: `robots:${host}`,
         severity: "critical",
         title: `robots.txt on ${host} returns HTTP ${rb.status}`,
-        why: `Google reads robots.txt before crawling. A ${rb.status} here is a broken response, and Google may treat ${host} as un-crawlable — this is the kind of 'critical crawl error' Search Console warns about.`,
+        why: `Google reads robots.txt before crawling. While it answers ${rb.status}, Google stops reading ${host}, and pages can drop out of search if it lasts.`,
         whatToDo: `Make https://${host}/robots.txt return 200 (an empty 'User-agent: *' / 'Allow: /' is fine), or remove the subdomain if unused.`,
         technical: `Status ${rb.status} on robots.txt for ${host}.`,
       });
     }
     await sleep(50);
   }
-  if (!sitemapOk) {
+  if (!readableSitemaps.length) {
     findings.push({
       id: "sitemap:unreadable",
       severity: sitemapRedirects ? "warning" : "critical",
@@ -283,14 +206,16 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   // site_audit owns pure-crawl findings; here we ONLY reconcile crawl × sitemap ×
   // robots × GSC — mismatches no single source can see. Degrades to a no-op when
   // crawl_site hasn't run, so diagnose_site is unchanged without a crawl.
-  const crawl = loadCrawl(siteUrl);
-  const crawlRecs = Object.values(crawl);
+  const inSite = boundaryFor(siteUrl);
+  const crawlRecs = Object.values(loadCrawl(siteUrl)).filter((r) => inSite(r.url));
   const sitemapPages = new Set<string>();
-  if (crawlRecs.length > 0) for (const u of readableSitemaps) await addSitemap(u, sitemapPages, () => true);
-  const left = await hostsLeftOut(siteUrl, crawlRecs, sitemapPages);
+  if (crawlRecs.length > 0) for (const u of readableSitemaps) await addSitemap(u, sitemapPages, inSite);
+  const dates = lastDays(28);
+  const { hostsLeftOut, dimensionFilters } = await siteTrafficScope(siteUrl, dates, undefined, { crawled: crawlRecs, sitemapPages });
+  const left = new Set(hostsLeftOut.map((r) => r.host));
   // --- coverage findings (from cache) ---
   const allCoverage = loadCoverage(siteUrl);
-  const cov = Object.fromEntries(Object.entries(allCoverage).filter(([url]) => !left.has(hostOf(url))));
+  const cov = Object.fromEntries(Object.entries(allCoverage).filter(([url]) => inSite(url) && !left.has(hostOf(url))));
   const { totals, buckets } = bucketCoverage(cov);
   for (const b of buckets) {
     const map = STATE_MAP[b.state] ?? {
@@ -317,14 +242,14 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       whatToDo: "Run refresh_coverage (or 'refresh coverage for this site').",
     });
   }
-  for (const [host, seen] of left) {
+  for (const { host, impressions: omitted } of hostsLeftOut) {
     const stillIndexed = Object.values(allCoverage).filter((c) => c.verdict === "PASS" && hostOf(c.url) === host);
     findings.push({
       id: `host:left-out:${host}`,
       severity: "info",
-      title: `${host} is counted separately (${seen.impressions} impressions, 0 clicks in 28 days)`,
+      title: `${host} is counted separately (${omitted} impressions, 0 clicks in 28 days)`,
       why:
-        "Every page we read on this subdomain asks Google to leave it out, it is in no sitemap, and nobody clicked it in search. That is normal for a login or app address, so it does not count in the numbers above." +
+        "Every page we read on this subdomain asks Google to leave it out. We found it in none of the sitemaps we read, and nobody clicked it in search. That is normal for a login or app address, so it does not count in the numbers above." +
         (stillIndexed.length ? " Google still lists it, and drops it after its next visits." : ""),
       whatToDo:
         "Nothing, if it is a login or app address. If people should find it in search, remove its noindex and add it to a sitemap." +
@@ -369,7 +294,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
         id: "reconcile:sitemap-robots",
         severity: "critical",
         title: `${blocked.length} sitemap URL${blocked.length > 1 ? "s are" : " is"} blocked by robots.txt`,
-        why: "Your sitemap asks Google to index these, but robots.txt forbids crawling them — so Google can't read them and won't index them.",
+        why: "Your sitemap lists these pages, but robots.txt keeps Google from reading their content.",
         whatToDo: "Remove the robots.txt Disallow for these paths, or drop them from the sitemap.",
         count: blocked.length,
         sampleUrls: blocked.slice(0, 10),
@@ -432,64 +357,49 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     }
   }
 
-  // --- AI visibility: llms.txt + AI-crawler access ---
-  const primaryHost = hosts[0];
-  if (primaryHost) {
-    const AI_BOTS: Record<string, string> = {
-      gptbot: "OpenAI GPTBot",
-      "oai-searchbot": "OpenAI SearchBot",
-      claudebot: "Anthropic ClaudeBot",
-      "anthropic-ai": "Anthropic",
-      "google-extended": "Google Gemini",
-      perplexitybot: "Perplexity",
-      ccbot: "Common Crawl",
-      bytespider: "ByteDance",
-      "applebot-extended": "Apple AI",
-    };
-    const body = robotsBodies[primaryHost];
-    if (body) {
-      const groups = parseRobotsGroups(body);
-      const blocked: string[] = [];
-      for (const [ua, name] of Object.entries(AI_BOTS)) {
-        const g = groups[ua];
-        if (g && robotsBlocks("/", g.disallow, g.allow)) blocked.push(name);
-      }
-      if (blocked.length) {
-        findings.push({
-          id: "ai:blocked-crawlers",
-          severity: "info",
-          title: `robots.txt blocks ${blocked.length} AI crawler${blocked.length > 1 ? "s" : ""}`,
-          why: `${blocked.join(", ")} ${blocked.length > 1 ? "are" : "is"} disallowed — that keeps you out of those AI answers and citations. Fine if deliberate, a visibility loss if not.`,
-          whatToDo: "To appear in AI answers, remove the Disallow for these bots; if you're deliberately protecting content, this is working as intended.",
-          count: blocked.length,
-        });
-      }
-    }
-    const llms = await probe(`https://${primaryHost}/llms.txt`);
-    if (llms.status !== 200) {
-      findings.push({
-        id: "ai:llms-txt",
-        severity: "info",
-        title: "No llms.txt",
-        why: "llms.txt is an emerging convention that points AI assistants at the pages that matter and how to read your site — a low-cost signal for AI visibility.",
-        whatToDo: "Optionally add /llms.txt listing your key pages and a short site description (see llmstxt.org).",
-      });
-    }
+  // --- who robots.txt keeps out ---
+  const primaryHost = await liveHost(hosts);
+  const access = blockedCrawlers(robotsBodies[primaryHost] ?? "");
+  if (access.googleBlocked) {
+    findings.push({
+      id: "robots:google-blocked",
+      severity: "critical",
+      title: `robots.txt on ${primaryHost} keeps Google out of the home page`,
+      why: "Google may not read the page most of your links lead to, so it can't see what the site is about or find the pages behind it.",
+      whatToDo: "Remove the 'Disallow: /' that applies to Googlebot (or to 'User-agent: *'). It is often left over from a test site.",
+    });
+  }
+  if (access.search.length) {
+    const n = access.search.length;
+    findings.push({
+      id: "ai:blocked-crawlers",
+      severity: "warning",
+      title: `robots.txt blocks ${n} crawler${n > 1 ? "s" : ""} that AI assistants search with`,
+      why: `${access.search.join(", ")} may not read the site, so those assistants can hardly show or link it when someone asks about what you do.`,
+      whatToDo: "Allow these crawlers if you want to appear in their answers. They are separate from the crawlers that collect training text, which can stay blocked.",
+      count: n,
+    });
+  }
+  if (access.training.length) {
+    findings.push({
+      id: "ai:training-blocked",
+      severity: "info",
+      title: `robots.txt opts out of AI training (${access.training.length} crawler${access.training.length > 1 ? "s" : ""})`,
+      why:
+        `${access.training.join(", ")}: this keeps your text out of future models. It does not remove you from Google Search, AI Overviews, AI Mode or ChatGPT search.` +
+        (access.training.some((n) => n.includes("Google-Extended")) ? " Google-Extended does also keep the Gemini app from looking you up." : ""),
+      whatToDo: "Nothing, if you meant it.",
+      count: access.training.length,
+    });
   }
 
   // --- traffic ---
   let clicks: number | null = null;
   let impressions: number | null = null;
+  let aiClicks: number | null = null;
+  let aiImpressions: number | null = null;
   let topQueries: string[] = [];
-  const window: SearchAnalyticsArgs = {
-    siteUrl,
-    ...lastDays(28),
-    dimensionFilters: [...left.keys()].map((host) => ({
-      dimension: "page",
-      operator: "notContains",
-      expression: `://${host}/`,
-    })),
-  };
+  const window = { siteUrl, ...dates, dimensionFilters };
   try {
     const tot = await runSearchAnalytics({ ...window, rowLimit: 1 });
     const t = tot.rows?.[0];
@@ -512,13 +422,20 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
         technical: e instanceof Error ? e.message : String(e),
       });
   }
+  if (clicks !== null) {
+    try {
+      ({ clicks: aiClicks, impressions: aiImpressions } = await aiTotals(window));
+    } catch {
+      /* the numbers stay null: not read, which is not the same as none */
+    }
+  }
   if (impressions !== null && impressions < 10) {
     findings.push({
       id: "traffic:low",
       severity: "info",
       title: `Almost no one is finding you in search yet (${clicks} clicks / ${impressions} impressions in 28 days)`,
-      why: "This is expected while your pages aren't indexed — if Google can't list your pages, no one can find them.",
-      whatToDo: "Fix the indexing issues above first; traffic follows once pages get indexed.",
+      why: "New sites and pages with little search demand can have very few impressions.",
+      whatToDo: "Check whether Google lists your most important pages, then look at the searches they appear for.",
     });
   }
 
@@ -534,26 +451,33 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   }
 
   // --- score + triage ---
-  const indexRate = totals.totalInspected > 0 ? totals.indexed / totals.totalInspected : 0;
-  let score = totals.totalInspected > 0 ? Math.round(indexRate * 100) : 50;
-  for (const f of findings) {
-    if (f.severity === "critical") score -= 12;
-    else if (f.severity === "warning") score -= 4;
-  }
-  score = Math.max(0, Math.min(100, score));
-  const grade = score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : score >= 40 ? "D" : "F";
-
+  // Grade actionable findings. Google's coverage is a separate outcome, especially on a new site.
   const critical = findings.filter((f) => f.severity === "critical");
-  const headline =
-    critical.length > 0
-      ? `${critical.length} critical issue${critical.length > 1 ? "s are" : " is"} blocking your pages from Google — fix ${critical.length > 1 ? "these" : "this"} first.`
-      : totals.indexed === 0 && totals.totalInspected > 0
-        ? "None of your inspected pages are indexed yet — let's get them discovered."
-        : `${totals.indexed} of ${totals.totalInspected} inspected pages are indexed.`;
+  const warnings = findings.filter((f) => f.severity === "warning");
+  const blockers = critical.filter((f) => [
+    "coverage:Redirect error", "coverage:Not found (404)", "coverage:Server error (5xx)", "reconcile:indexed-broken",
+  ].includes(f.id)).length;
+  const crawlBlock = critical.find((f) => [
+    "robots:google-blocked", "reconcile:sitemap-robots", "coverage:Blocked by robots.txt",
+  ].includes(f.id));
+  // No A with a critical finding, and at most a C while Google can't reach pages.
+  const cap = blockers || crawlBlock ? 69 : critical.length ? 84 : 100;
+  const score = totals.totalInspected ? Math.max(0, Math.min(cap, 100 - critical.length * 12 - warnings.length * 4)) : null;
+  const grade = score === null ? null : score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : score >= 40 ? "D" : "F";
+  const checked = score === null
+    ? `Checked robots.txt and sitemaps. ${clicks === null ? "Search traffic was unavailable. " : ""}No pages were inspected for indexing, so there is no grade.`
+    : `Google lists ${totals.indexed} of ${totals.totalInspected} inspected pages${totals.indexed < totals.totalInspected / 2 ? " so far" : ""}.`;
+  const status = blockers
+    ? `${blockers} issue${blockers === 1 ? " is" : "s are"} blocking your pages from Google.`
+    : crawlBlock ? `Google cannot read some pages. ${crawlBlock.title}.`
+    : critical.length ? `Check this first — ${critical[0].title}.`
+    : score === null ? "" : "No indexing blockers found in these checks.";
+  const headline = [checked, status].filter(Boolean).join(" ");
 
   return {
     siteUrl,
     healthScore: score,
+    hostsLeftOut,
     grade,
     headline,
     metrics: {
@@ -563,11 +487,13 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       knownUrls: Object.keys(cov).length,
       clicks28d: clicks,
       impressions28d: impressions,
+      aiClicks28d: aiClicks,
+      aiImpressions28d: aiImpressions,
       topQueries,
     },
     triage: {
-      fixNow: findings.filter((f) => f.severity === "critical"),
-      worthImproving: findings.filter((f) => f.severity === "warning"),
+      fixNow: critical,
+      worthImproving: warnings,
       looksScaryButFine: findings.filter((f) => f.severity === "info"),
       working: findings.filter((f) => f.severity === "good"),
     },

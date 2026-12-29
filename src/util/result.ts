@@ -14,7 +14,12 @@ export function ok(data: unknown): ToolResult {
 export function fail(e: unknown): ToolResult {
   let msg = e instanceof Error ? e.message : String(e);
   if (msg.includes("invalid_grant")) {
-    msg = "Your Google sign-in expired or was revoked. Run `searchlight login`, or ask me to log you in (the auth_login tool).";
+    msg =
+      "Your Google sign-in expired or was revoked. Run `searchlight login`, or ask me to log you in (the auth_login tool). " +
+      "If this happens every week, your Google Cloud app is External and in testing, where Google ends every sign-in " +
+      "after 7 days: publish it, or make a new project in Personal mode (`searchlight setup` has the steps).";
+  } else if (/sufficient permission for site/i.test(msg)) {
+    msg += " Call list_sites for the exact names: a domain property (sc-domain:example.com) and https://example.com/ are different.";
   }
   return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
 }

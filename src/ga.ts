@@ -54,9 +54,13 @@ export async function listProperties(): Promise<GaProperty[]> {
       });
     }
   }
-  for (const p of out) {
+  // Each takes about a second, and an agency can have a hundred: one by one would outlast the 60 seconds a client waits.
+  const queue = [...out];
+  const next = async (): Promise<void> => {
+    const p = queue.shift();
+    if (!p) return;
     try {
-      const streams = await admin.properties.dataStreams.list({ parent: `properties/${p.propertyId}` });
+      const streams = await admin.properties.dataStreams.list({ parent: `properties/${p.propertyId}` }, { retry: true });
       for (const s of streams.data.dataStreams ?? []) {
         const uri = s.webStreamData?.defaultUri;
         if (uri) p.urls.push(uri);
@@ -64,7 +68,9 @@ export async function listProperties(): Promise<GaProperty[]> {
     } catch {
       /* stream listing optional */
     }
-  }
+    return next();
+  };
+  await Promise.all(Array.from({ length: 10 }, next));
   return out;
 }
 
@@ -103,42 +109,71 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
   return out;
 }
 
-/** Find the GA4 property whose web stream URL matches a site (host-wise, www-insensitive). */
-export async function resolvePropertyForSite(siteUrl: string): Promise<GaProperty | null> {
+/**
+ * The GA4 property of a site, by the address of its web streams (www or not). One host can hold several clients
+ * (example.com/a/ and example.com/b/), so a property is only picked when it is the one that fits: `property` is null
+ * when none does, and also when several do, with those in `candidates` to ask about.
+ */
+export async function matchProperty(siteUrl: string): Promise<{ property: GaProperty | null; candidates: GaProperty[] }> {
+  const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
   const host = hostOf(siteUrl);
-  const props = await listProperties();
-  const match = props.find((p) =>
-    p.urls.some((u) => {
-      try {
-        return new URL(u).host.replace(/^www\./, "") === host;
-      } catch {
-        return false;
-      }
-    })
-  );
-  return match ?? null;
+  const path = siteUrl.startsWith("sc-domain:") ? "" : pathOf(siteUrl);
+  const onHost = (await listProperties())
+    .map((p) => ({ p, paths: p.urls.filter((u) => URL.canParse(u) && hostOf(u) === host).map(pathOf) }))
+    .filter((m) => m.paths.length);
+  const exact = onHost.filter((m) => m.paths.includes(path));
+  if (exact.length === 1) return { property: exact[0].p, candidates: [] };
+  // Without an exact match, a lone property still fits a whole site. It does not fit one folder: it counts the others too.
+  if (!exact.length && !path && onHost.length === 1) return { property: onHost[0].p, candidates: [] };
+  return { property: null, candidates: (exact.length ? exact : onHost).map((m) => m.p) };
+}
+
+/** Why no property was picked, in words that say what to do. */
+export function noProperty(candidates: GaProperty[]): string {
+  return candidates.length
+    ? `It is not clear which Google Analytics property belongs to this site: ${candidates.map((p) => `"${p.displayName}" (${p.propertyId})`).join(", ")}. Ask, then save its number as gaPropertyId with client_profile.`
+    : "No Google Analytics property matches this site.";
 }
 
 export interface GaReportRow {
   [key: string]: string | number;
 }
 
+/**
+ * Session sources of AI assistants, as GA4 records them: a whole host name, or a utm_source such as "perplexity". Whole
+ * names only, so that a newsletter called "github-copilot-news" is not counted.
+ */
+export const AI_ASSISTANTS =
+  "^(([a-z0-9-]+\\.)*(chatgpt\\.com|chat\\.openai\\.com|perplexity\\.ai|claude\\.ai|gemini\\.google\\.com|bard\\.google\\.com|" +
+  "copilot\\.microsoft\\.com|copilot\\.cloud\\.microsoft|copilot\\.com|meta\\.ai|grok\\.com|deepseek\\.com|mistral\\.ai)|" +
+  "chatgpt|openai|perplexity|claude|gemini|copilot|grok|deepseek|mistral)$";
+
 /** Run a GA4 report and flatten rows to plain objects keyed by dimension/metric name. */
 export async function runReport(
   propertyId: string,
-  opts: { days?: number; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string }
-): Promise<{ rows: GaReportRow[]; totals: GaReportRow }> {
+  opts: { days?: number; range?: { startDate: string; endDate: string }; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string }
+): Promise<{
+  rows: GaReportRow[];
+  totals: GaReportRow;
+  /** Google Analytics left out small numbers to protect visitors, so a count can be too low and an empty answer is not a zero. */
+  heldBack?: true;
+}> {
   const data = await gaData();
   const dims = opts.dimensions ?? [];
   const days = opts.days ?? 28;
   const body: analyticsdata_v1beta.Schema$RunReportRequest = {
     // Relative dates are resolved in the property's own time zone; `today` counts as one of the days.
-    dateRanges: [{ startDate: days > 1 ? `${days - 1}daysAgo` : "today", endDate: "today" }],
+    dateRanges: [opts.range ?? { startDate: days > 1 ? `${days - 1}daysAgo` : "today", endDate: "today" }],
     dimensions: dims.map((name) => ({ name })),
     metrics: opts.metrics.map((name) => ({ name })),
     limit: String(opts.limit ?? 100),
     metricAggregations: ["TOTAL"],
   };
+  if (opts.sourceMatches) {
+    body.dimensionFilter = {
+      filter: { fieldName: "sessionSource", stringFilter: { matchType: "PARTIAL_REGEXP", value: opts.sourceMatches } },
+    };
+  }
   if (opts.orderByMetricDesc) {
     body.orderBys = [{ metric: { metricName: opts.orderByMetricDesc }, desc: true }];
   }
@@ -154,5 +189,6 @@ export async function runReport(
   const rows = (res.data.rows ?? []).map((r) => flatten(r.dimensionValues ?? [], r.metricValues ?? []));
   const totalsRow = res.data.totals?.[0];
   const totals = totalsRow ? flatten([], totalsRow.metricValues ?? []) : {};
-  return { rows, totals };
+  const meta = res.data.metadata;
+  return { rows, totals, ...((meta?.subjectToThresholding || (!rows.length && meta?.emptyReason)) && { heldBack: true as const }) };
 }

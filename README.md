@@ -2,28 +2,131 @@
 
 # Searchlight
 
-**Technical SEO that fixes itself.**
+**See how your website does in Google and in AI answers, and get it fixed.**
 
-An autonomous technical-SEO and analytics agent, delivered as a Model Context Protocol (MCP)
-server. Point it at your site: it finds what's broken, explains it in plain language, fixes it
-in your repository, deploys, and verifies the fix is live.
+A free SEO assistant that runs inside Claude. It reads your own Search Console and Analytics, checks every page of
+your site, tells you in plain English what to fix, and writes the monthly report for your client.
 
 [Website](https://searchlight.ajmalaksar.com) ·
-[The `/searchlight` skill](#the-searchlight-skill) ·
-[Quickstart](#quickstart) ·
-[Tools](#tools)
+[Install](#install) ·
+[What to ask](#what-to-ask) ·
+[Connect Google](#connect-your-google-data) ·
+[For developers](#for-developers-the-whole-loop)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+&nbsp;[![npm](https://img.shields.io/npm/v/@ajmalaksar/searchlight)](https://www.npmjs.com/package/@ajmalaksar/searchlight)
 &nbsp;[![Model Context Protocol](https://img.shields.io/badge/MCP-server-111?logo=anthropic)](https://modelcontextprotocol.io)
-&nbsp;![Node](https://img.shields.io/badge/node-%E2%89%A520.18.1-3c873a.svg)
 
 </div>
 
+<img src="https://raw.githubusercontent.com/ajmalaksar25/searchlight/main/assets/sample-report.png" alt="Sample client report for a made-up bakery: every visit from Google is one dot, set out by day, with the work that was done marked below the days" width="640">
+
+*A report from `client_report`, for a made-up bakery.*
+
+- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, no server of ours.
+- **Says what to do on your platform.** Exact menu steps for WordPress (also with Yoast or Rank Math), Shopify, Wix,
+  Squarespace, Webflow, Ghost, HubSpot and Framer, or a fix in the code if your agent can edit it.
+- **Remembers each client.** Their name, what counts as a result for them, and the work you did.
+- **Honest about small numbers.** It says when there is too little data, when a Google update may be the reason, and
+  what it could not measure.
+
 ---
 
-## The loop
+## Install
 
-Most SEO tools stop at the diagnosis. Searchlight runs the whole loop and proves the last step.
+### Claude Desktop, no terminal needed
+
+1. Download **[searchlight.mcpb](https://github.com/ajmalaksar25/searchlight/releases/latest/download/searchlight.mcpb)**.
+2. Open the file and choose **Install**. Leave the settings empty for now.
+3. Start a new chat and ask: *"Check example.com with Searchlight."*
+
+### Claude Code
+
+```text
+/plugin install searchlight --marketplace ajmalaksar25/searchlight
+```
+
+It only reads. To let it make changes too (submit or delete sitemaps, verify a site, create a GA4 property), add this to
+`~/.claude/settings.json`, restart Claude Code and sign in again:
+
+```json
+{ "env": { "SEARCHLIGHT_ENABLE_SETUP": "1" } }
+```
+
+### Codex, Cursor, VS Code and other MCP clients
+
+Needs [Node.js](https://nodejs.org) 20.18.1 or later.
+
+```json
+{
+  "mcpServers": {
+    "searchlight": {
+      "command": "npx",
+      "args": ["-y", "@ajmalaksar/searchlight", "serve"]
+    }
+  }
+}
+```
+
+Add `"--setup"` after `"serve"` to let it submit or delete sitemaps, verify a site and create a GA4 property, always after asking
+you. Without it, Searchlight only reads.
+
+### Only the command line
+
+```bash
+npx -y @ajmalaksar/searchlight audit example.com
+```
+
+---
+
+## What to ask
+
+These also appear as ready-made prompts in apps that show them.
+
+| You want | Ask |
+|---|---|
+| A first check of a site, without signing in | *Check example.com and tell me what to fix first.* |
+| To know which client needs you this week | *Look over all my sites for the last 7 days.* |
+| The monthly report | *Make the November report for Harbour Street Bakery.* |
+| To explain a drop | *Why did our search traffic fall this month?* |
+| To know if AI answers show you | *How often do Google's AI answers show us, and on which pages?* |
+| Something to write about | *What should we publish next? We make wedding cakes in Leeds.* |
+| Better titles | *Improve this page for the people who search for it: …* |
+| Proof that a fix worked | *Compare the site with how it was before we fixed it.* |
+
+---
+
+## Connect your Google data
+
+Once, about 5 minutes. In a chat, ask *"Help me connect my Google data"* and it takes you through these steps. This adds what only Google knows: your queries, what is indexed, how often AI answers show you, and visits.
+You use your own free Google sign-in client, so your data goes from Google straight to your computer.
+
+1. In a **new** Google Cloud project, open
+   [Personal mode](https://console.cloud.google.com/auth/overview/personal) with the Google account that has your Search
+   Console. Create the app with a client of type **Desktop app**, and download its JSON file.
+2. In the same project,
+   [turn on the APIs](https://console.cloud.google.com/flows/enableapi?apiid=searchconsole.googleapis.com,analyticsdata.googleapis.com,analyticsadmin.googleapis.com,siteverification.googleapis.com).
+3. In Claude Desktop, choose that file under **Settings → Extensions → Searchlight**, or tell Claude where the file is, and
+   ask it to sign you in. From a terminal:
+
+```bash
+npx -y @ajmalaksar/searchlight login ~/Downloads/client_secret_XXXX.json --setup
+```
+
+The file is remembered, so you can delete the download. Use `--setup` here only if the server has it too.
+
+> **Signed out every week?** An app of type *External* that is still *in testing* loses its sign-in after 7 days.
+> Personal mode does not, but only the account that made it can sign in. For a team, use *Internal* (Google Workspace)
+> or publish the External app. See [DEPLOYMENT.md](./DEPLOYMENT.md#oauth-client-credentials).
+
+> Renamed from `gsc-mcp`: the legacy `~/.gsc-mcp` directory and `GSC_*` environment variables
+> still resolve, so an existing install keeps working without re-authenticating.
+
+---
+
+## For developers: the whole loop
+
+With your site's code open, Searchlight doesn't stop at the advice: the agent makes the fix, ships it and proves it.
 
 | Step | What it does |
 |---|---|
@@ -47,71 +150,11 @@ manual baseline for a skilled developer. The full annotated run is on the
 
 ---
 
-## Quickstart
+### The `/searchlight` skill
 
-Needs Node.js 20.18.1 or later.
-
-**1. Create a Google sign-in client** (once). In the
-[Google Cloud console](https://console.cloud.google.com/), pick a project and:
-
-- enable the *Google Search Console API*, *Google Analytics Data API* and *Google Analytics Admin
-  API* (plus the *Site Verification API* for `--setup`);
-- set the OAuth consent screen to External and add yourself as a test user;
-- create an OAuth client of type **Desktop app** and download its JSON file.
-
-```bash
-export SEARCHLIGHT_OAUTH_CREDENTIALS=/absolute/path/to/client_secret.json
-```
-
-**2. Sign in with Google** (Search Console and Analytics; the token is stored only on your machine):
-
-```bash
-npx -y @ajmalaksar/searchlight login --setup
-```
-
-**3. Add it to your MCP client.** The server needs the same credentials file. Claude Code:
-
-```bash
-claude mcp add searchlight -s user -e SEARCHLIGHT_OAUTH_CREDENTIALS="$SEARCHLIGHT_OAUTH_CREDENTIALS" -- npx -y @ajmalaksar/searchlight serve --setup
-```
-
-Or, in a generic client config:
-
-```json
-{
-  "mcpServers": {
-    "searchlight": {
-      "command": "npx",
-      "args": ["-y", "@ajmalaksar/searchlight", "serve", "--setup"],
-      "env": { "SEARCHLIGHT_OAUTH_CREDENTIALS": "/absolute/path/to/client_secret.json" }
-    }
-  }
-}
-```
-
-Leave out `--setup` in both steps for read-only access.
-
-**4. Install the `/searchlight` skill** so your agent runs the whole loop with one command:
-
-```bash
-npx -y @ajmalaksar/searchlight skill install
-```
-
-**5. Ask:**
-
-```text
-/searchlight audit zawaaj.in
-```
-
-> Renamed from `gsc-mcp`: the legacy `~/.gsc-mcp` directory and `GSC_*` environment variables
-> still resolve, so an existing install keeps working without re-authenticating.
-
----
-
-## The `/searchlight` skill
-
-`skill install` drops a skill into your AI client so the agent orchestrates the full loop
-instead of you calling raw tools. It routes on the first word:
+The skill makes the agent run the full loop instead of you calling raw tools. The Claude Code plugin includes it
+(as `/searchlight:searchlight`). For other setups, `npx -y @ajmalaksar/searchlight skill install` adds it as
+`/searchlight`. It routes on the first word:
 
 | Command | Does |
 |---|---|
@@ -125,17 +168,36 @@ It always confirms before any provisioning, code edit, sitemap submit, or deploy
 
 ## Tools
 
-`auth_status`, `auth_login`, `list_sites`, `use_site`, `get_active_site`, `set_default_site`,
-`account_overview`, `gsc_deep_link`, `query_search_analytics` (presets: `top_queries`/`top_pages`),
-`find_opportunities`, `compare_periods`, `inspect_url`, `coverage_report`, `refresh_coverage`,
-`crawl_site`, `site_audit`, `export_report`, `diagnose_site`, `audit_page`, `page_speed`, `keyword_ideas`,
-`snapshot_baseline`, `list_snapshots`, `progress_report`, `ga_list_properties`,
-`ga_measurement_id`, `ga_report` (presets: `traffic`/`top_pages`), `list_sitemaps`.
-With `--write` / `--setup`: `submit_sitemap`, `delete_sitemap`, and the GA4 / verification
-provisioning tools.
+| For | Tools |
+|---|---|
+| Your sites | `list_sites`, `use_site`, `get_active_site`, `set_default_site`, `account_overview` (all sites, what moved) |
+| Clients | `client_report`, `client_profile`, `work_log` |
+| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates` |
+| Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
+| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`), `ga_list_properties`, `ga_measurement_id` |
+| Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
+| Sign-in | `auth_status`, `auth_login`, `setup_status` |
+| Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
+
+**`client_report`** writes one HTML file that opens in any browser and prints to PDF: a short summary, every visit
+from Google as a dot on its day with the work you did marked below, who already knew the name and who was new, where
+they arrived, business results from Analytics, AI answers and the next steps. It never writes over a report that is
+already there, and says what it could not measure instead of printing a zero. `client_profile` and `work_log` hold what
+it needs to know about each client.
 
 **`keyword_ideas`** asks Google's autocomplete what people type around your topics, per country, and lists the
 phrases none of your crawled pages target. It has no search volumes; nothing here does without a paid source.
+
+**`ai_visibility`** shows how often Google's AI Overviews and AI Mode showed your pages, the clicks that brought, which
+pages people see in search but not in AI answers, and pages your own settings keep out. The numbers come from Search
+Console and start on 18 May 2026. Google shares no queries for them, and ChatGPT, Claude and Perplexity publish no such
+numbers at all; for those, `ga_report` with the preset `ai_assistants` counts the visits they send you, and
+`diagnose_site` tells you if your robots.txt blocks their search crawlers.
+
+**`google_updates`** lists Google's core and spam updates with your traffic before and after each one.
+`compare_periods` and `progress_report` warn you when an update falls inside the days you compare.
+
+**`submit_indexnow`** tells Bing and the other IndexNow engines which pages changed. Google does not take part.
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
@@ -147,11 +209,11 @@ for fixed, new and still-open pages per rule. The crawl that `reset` replaced is
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
-per-property quota (resumable), caches the results under `~/.searchlight/sites/`, and buckets
+per-property quota (resumable, and never the same page twice within an hour), caches the results under `~/.searchlight/sites/`, and buckets
 them by index status.
 
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
-freeze a site's health on a given day, then diff two days into a plain-English before→after of
+freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
 what improved — which issues resolved, which are new, and how score and traffic moved.
 
 ---
@@ -171,7 +233,8 @@ Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/se
 `searchlight`. From a checkout, it is `node dist/index.js`.
 
 ```
-searchlight login            Sign in with Google (opens a browser)
+searchlight audit <site>     Check a live site now, without signing in
+searchlight login [file]     Sign in with Google; the first time, pass the client_secret JSON file
 searchlight logout           Remove the stored token
 searchlight status           Authentication + onboarding status
 searchlight setup            Guided first-run

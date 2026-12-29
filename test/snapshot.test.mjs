@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { diffSnapshots } from "../dist/snapshot.js";
+import "../test-support/fake-google.cjs"; // before anything reads SEARCHLIGHT_HOME
+
+const { diffSnapshots, captureSnapshot, listSnapshotDates, loadSnapshot } = await import("../dist/snapshot.js");
 
 /** Minimal snapshot factory so each test states only what it cares about. */
 function snap(overrides = {}) {
@@ -55,4 +57,20 @@ test("diffSnapshots computes metric deltas and a health change", () => {
 test("diffSnapshots headline is honest when nothing changed", () => {
   const r = diffSnapshots(snap(), snap({ date: "2026-02-01" }));
   assert.match(r.headline, /No measurable change/);
+});
+
+test("a second snapshot on the same day does not replace the first", async () => {
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  const site = "https://twice.test/";
+  const keys = [(await captureSnapshot(site)).key, (await captureSnapshot(site)).key, (await captureSnapshot(site)).key];
+  assert.equal(new Set(keys).size, 3);
+  assert.deepEqual(listSnapshotDates(site), keys, "oldest first");
+  assert.ok(keys.every((k) => loadSnapshot(site, k)));
+});
+
+test("traffic is not compared when different subdomains were left out", () => {
+  const metrics = (clicks28d) => ({ indexed: 0, notIndexed: 0, inspected: 0, knownUrls: 0, clicks28d, impressions28d: 900, topQueries: [] });
+  const r = diffSnapshots(snap({ metrics: metrics(90), hostsLeftOut: [] }), snap({ metrics: metrics(20), hostsLeftOut: [{ host: "shop.example.com", impressions: 5 }] }));
+  assert.equal(r.metrics.clicks28d.change, null);
+  assert.match(r.headline, /not comparable/);
 });

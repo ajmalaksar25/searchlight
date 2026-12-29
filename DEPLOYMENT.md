@@ -109,21 +109,32 @@ Login needs an OAuth **client** (separate from your user token). Resolution orde
 
 1. `SEARCHLIGHT_OAUTH_CLIENT_ID` + `SEARCHLIGHT_OAUTH_CLIENT_SECRET`
 2. `SEARCHLIGHT_OAUTH_CREDENTIALS` = path to a `client_secret.json` downloaded from Google Cloud
-3. `SEARCHLIGHT_BUNDLED_CLIENT_ID` + `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` (env-provided bundled client)
-4. A **bundled client** file shipped with the package (`bundled-client.json`; not in the repository, so
-   a source checkout needs one of the options above)
+3. The client you gave to `searchlight login <client_secret.json>`, kept in `~/.searchlight/client.json`
+4. `SEARCHLIGHT_BUNDLED_CLIENT_ID` + `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` (env-provided bundled client)
+5. A **bundled client** file shipped with the package (`bundled-client.json`; not in the repository, so
+   you need one of the options above)
 
-If none is present, `login` fails with a "Missing OAuth client credentials" error.
+If none is present, `login` prints the steps below.
 
-**Bring your own OAuth client:** create a project at
-`https://console.cloud.google.com/`, enable the **Google Search Console API** and the
-**Analytics Data + Analytics Admin APIs** (and the **Site Verification API** if you use
-`--setup`), configure the OAuth consent screen as *External* and add yourself as a test user,
-create an OAuth client ID of type **Desktop app**, then set
-`SEARCHLIGHT_OAUTH_CLIENT_ID` / `SEARCHLIGHT_OAUTH_CLIENT_SECRET` (or point
-`SEARCHLIGHT_OAUTH_CREDENTIALS` at the downloaded JSON) before running `login`. (The
-PageSpeed Insights tools authenticate with an API key, not this OAuth client, so you do not
-need to enable the PSI API for a bring-your-own OAuth client — see §6 for the PSI key.)
+**Make your own OAuth client.** Pick the kind of app by who signs in:
+
+| App type | Who can sign in | Sign-in lasts |
+|---|---|---|
+| **[Personal mode](https://console.cloud.google.com/auth/overview/personal)** (recommended) | Only the Google account that made it | No weekly expiry, no "unverified app" warning |
+| **Internal** | Everyone in your Google Workspace | No weekly expiry |
+| **External**, published | Anyone, after an "unverified app" warning (up to 100 people) | No weekly expiry |
+| **External**, in testing | The test users you list | **7 days**, then sign in again |
+
+Personal mode must be chosen when a project is new; an existing app cannot switch to it, so make a new project.
+([Google's rules](https://support.google.com/cloud/answer/15544987))
+
+1. Create the app and an OAuth client of type **Desktop app**, and download its JSON file.
+2. In the same project,
+   [turn on the APIs](https://console.cloud.google.com/flows/enableapi?apiid=searchconsole.googleapis.com,analyticsdata.googleapis.com,analyticsadmin.googleapis.com,siteverification.googleapis.com):
+   Search Console, Analytics Data, Analytics Admin, and Site Verification (used by `--setup`).
+3. Run `searchlight login /path/to/client_secret.json`, with the flags you plan to `serve` with. The client is remembered.
+
+The PageSpeed tools use an API key, not this client (see §6).
 
 Check where you stand at any time:
 
@@ -141,6 +152,14 @@ The server speaks MCP over **stdio**. The command to run is `searchlight serve` 
 flags you used at login.
 
 ### Claude Code
+
+As a plugin, with the `/searchlight:searchlight` skill:
+
+```text
+/plugin install searchlight --marketplace ajmalaksar25/searchlight
+```
+
+Or only the server:
 
 ```bash
 claude mcp add searchlight -- npx -y @ajmalaksar/searchlight serve --setup
@@ -208,7 +227,8 @@ All human-readable output goes to **stderr**; only `report` writes machine-usabl
 URL (`https://example.com/` or `sc-domain:example.com`).
 
 ```
-searchlight login [flags]           Sign in with Google (opens a browser)
+searchlight audit <site> [--max N]  Crawl and audit a live site in one go (no sign-in)
+searchlight login [file] [flags]    Sign in with Google (opens a browser)
 searchlight logout                  Remove the stored token
 searchlight status                  Auth + onboarding status
 searchlight setup                   Guided first-run: what to set up next
@@ -259,13 +279,13 @@ node dist/index.js report myblog > /var/reports/myblog-$(date +%F).md
 
 Always available (read-only): `auth_status`, `auth_login`, `list_sites`, `use_site`,
 `get_active_site`, `set_default_site`, `account_overview`, `gsc_deep_link`,
-`query_search_analytics`, `find_opportunities`, `compare_periods`, `inspect_url`,
+`query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `google_updates`, `keyword_ideas`, `inspect_url`,
 `coverage_report`, `refresh_coverage`, `crawl_site`, `site_audit`, `export_report`,
 `diagnose_site`, `audit_page`, `page_speed`, `snapshot_baseline`, `list_snapshots`,
-`progress_report`, `ga_list_properties`, `ga_measurement_id`, `ga_report`, `list_sitemaps`,
+`progress_report`, `client_report`, `client_profile`, `work_log`, `ga_list_properties`, `ga_measurement_id`, `ga_report`, `list_sitemaps`,
 `setup_status`.
 
-With `--write` (or `--setup`): `submit_sitemap`, `delete_sitemap`.
+With `--write` (or `--setup`): `submit_sitemap`, `delete_sitemap`, `submit_indexnow`.
 
 With `--setup` only: the GA4 / verification provisioning tools — `list_ga_accounts`,
 `create_ga4_property`, `get_verification_token`, `verify_site`. (`--write` alone does not
@@ -287,6 +307,7 @@ Layout:
 ```
 ~/.searchlight/
   token.json          OAuth tokens (mode 0600)
+  client.json         your Google sign-in client (mode 0600)
   config.json         property registry + default site
   sites/<hash>/       per-site cache, coverage results, snapshots, reports
   sites/<hash>/snapshots/<YYYY-MM-DD>.json   baseline snapshots

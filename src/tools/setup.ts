@@ -32,8 +32,8 @@ export const register: ToolModule = (server, ctx) => {
       title: "Setup status (what's configured, what's missing)",
       description:
         "For a property, report what's already set up and what's missing — Search Console ownership, a matching " +
-        "GA4 property, and whether a sitemap is submitted — plus the gaps and next actions. Drives the /seo-setup " +
-        "flow. Read-only.",
+        "GA4 property, and whether a sitemap is submitted — plus the gaps and next actions. Used by " +
+        "/searchlight setup. Read-only.",
       inputSchema: { siteUrl: siteUrlOptional },
     },
     async ({ siteUrl }) => {

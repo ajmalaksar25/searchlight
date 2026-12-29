@@ -1,6 +1,6 @@
 import { gscClient, allSearchRows, daysAgo } from "./gsc.js";
 import { readSiteJson, writeSiteJson, quotaUsedToday, addQuota } from "./cache.js";
-import { fetchText, extractLocs } from "./util/web.js";
+import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
 
 const COVERAGE_UA = "searchlight coverage crawler";
 
@@ -37,19 +37,6 @@ type CoverageCache = Record<string, InspectionRecord>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function domainMatches(siteUrl: string, url: string): boolean {
-  try {
-    if (siteUrl.startsWith("sc-domain:")) {
-      const domain = siteUrl.slice("sc-domain:".length).toLowerCase();
-      const host = new URL(url).hostname.toLowerCase();
-      return host === domain || host.endsWith("." + domain);
-    }
-    return url.startsWith(siteUrl);
-  } catch {
-    return false;
-  }
-}
-
 /** Recursively expand a sitemap (handles sitemap-index files) into page URLs. */
 async function fetchSitemapUrls(
   sitemapUrl: string,
@@ -79,33 +66,36 @@ async function fetchSitemapUrls(
 }
 
 /** Union of sitemap URLs and URLs seen in the last ~90 days of analytics. */
-export async function collectCandidates(siteUrl: string): Promise<string[]> {
+export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal): Promise<string[]> {
   const gsc = await gscClient();
   const set = new Set<string>();
   let sitemapError: unknown;
 
   try {
-    const sm = await gsc.sitemaps.list({ siteUrl });
+    const sm = await gsc.sitemaps.list({ siteUrl }, { signal });
     for (const s of sm.data.sitemap ?? []) {
-      if (s.path) await fetchSitemapUrls(s.path, 0, set);
+      if (!s.path) continue;
+      if (deferredSitemaps) deferredSitemaps.add(s.path); // The live crawler saves its own sitemap queue.
+      else await fetchSitemapUrls(s.path, 0, set);
     }
   } catch (e) {
     sitemapError = e; // analytics still contributes
   }
 
   try {
+    signal?.throwIfAborted();
     const rows = await allSearchRows({
       siteUrl,
       startDate: daysAgo(92),
       endDate: daysAgo(2),
       dimensions: ["page"],
-    });
+    }, signal);
     for (const r of rows) if (r.keys?.[0]) set.add(r.keys[0]);
   } catch (e) {
     if (sitemapError) throw e; // nothing could be read, so don't call it up to date
   }
 
-  return [...set].filter((u) => domainMatches(siteUrl, u));
+  return [...set].filter(boundaryFor(siteUrl));
 }
 
 async function inspectOne(siteUrl: string, url: string): Promise<InspectionRecord> {

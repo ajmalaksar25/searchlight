@@ -1,6 +1,8 @@
 import type { Finding, Severity } from "./diagnose.js";
 import { crawlStatus, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
+import { hidesFromAi } from "./audit.js";
 import { normKey } from "./util/web.js";
+import { stepsFor } from "./platforms.js";
 
 /**
  * Turns a crawl (crawl.json, produced by crawl_site) into a triaged, site-wide
@@ -10,23 +12,27 @@ import { normKey } from "./util/web.js";
  * use the same shape as diagnose_site, ranked by severity then affected-page
  * count ("fix these first"). Pure-crawl signals only — cross-source (sitemap ×
  * GSC × crawl) reconciliation is diagnose_site's job, so the two don't
- * double-count. See ROADMAP §P1.3/§P1.4.
+ * double-count.
  */
 
 export interface SiteAudit {
   siteUrl: string;
   crawledPages: number;
-  score: number;
-  grade: string;
+  done: boolean;
+  score: number | null;
+  grade: string | null;
   headline: string;
+  platform: string | null; // the website builder most pages come from
   metrics: {
     total: number;
+    htmlPages: number;
+    knownUrls: number;
     indexable: number;
     noindex: number;
     redirected: number;
     broken: number; // 4xx + 5xx
     errors: number; // fetch failures (status 0)
-    orphans: number;
+    orphans: number | null;
     statusCounts: Record<string, number>;
   };
   graph: {
@@ -62,7 +68,7 @@ export interface AffectedPage {
   [detail: string]: unknown;
 }
 
-export interface RuleAudit extends Partial<Pick<Finding, "severity" | "title" | "why" | "whatToDo">> {
+export interface RuleAudit extends Partial<Pick<Finding, "severity" | "title" | "why" | "whatToDo" | "steps">> {
   siteUrl: string;
   rule: string;
   total: number;
@@ -115,11 +121,15 @@ function pageRows(cache: CrawlCache, records: CrawlRecord[], detail: Rule["detai
 /** Every page affected by one rule (a finding id), from `offset` on. */
 export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAudit {
   const cache = loadCrawl(siteUrl);
-  const hit = findRule(analyzeCrawl(siteUrl, cache).rules, rule);
-  const { severity, title, why, whatToDo } = hit.finding ?? {};
+  const { audit, rules } = analyzeCrawl(siteUrl, cache);
+  const hit = findRule(rules, rule);
+  const { severity, title, why, whatToDo, steps } = hit.finding ?? {};
   const rows = pageRows(cache, hit.records, hit.detail, offset);
-  const note = Object.keys(cache).length === 0 ? NO_CRAWL : rows.total === 0 ? "No crawled page is affected by this rule." : undefined;
-  return { siteUrl, rule, severity, title, why, whatToDo, ...rows, note };
+  const note = !audit.crawledPages ? audit.headline
+    : !audit.done && rule === "links:orphan" ? "Finish the crawl before checking for orphaned pages."
+    : !audit.done ? "This is a sample. More affected pages and incoming links may turn up."
+    : rows.total === 0 ? "No crawled page is affected by this rule." : undefined;
+  return { siteUrl, rule, severity, title, why, whatToDo, steps, ...rows, note };
 }
 
 /**
@@ -129,21 +139,24 @@ export function siteAuditRule(siteUrl: string, rule: string, offset = 0): RuleAu
 export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   const previous = loadPreviousCrawl(siteUrl);
   const cache = loadCrawl(siteUrl);
-  const after = analyzeCrawl(siteUrl, cache);
+  const latest = crawlStatus(siteUrl);
+  const after = analyzeCrawl(siteUrl, cache, latest);
   if (rule) findRule(after.rules, rule);
   if (!previous) {
     return { siteUrl, note: "Nothing to compare yet. Fix things, run crawl_site with reset: true, then compare: the replaced crawl is kept." };
   }
-  const before = analyzeCrawl(siteUrl, previous.records);
-  const latest = crawlStatus(siteUrl);
+  const before = analyzeCrawl(siteUrl, previous.records, previous);
+  const compareOrphans = previous.done && latest.done;
 
   const changes = (id: string) => {
     const was = new Set(before.rules.get(id)!.records.map((r) => r.url));
     const now = after.rules.get(id)!.records;
     const nowUrls = new Set(now.map((r) => r.url));
     const gone = before.rules.get(id)!.records.filter((r) => !nowUrls.has(r.url));
-    // Until the new crawl finishes, a page it has not visited is unknown, not fixed.
-    const visited = (r: CrawlRecord) => latest.done || r.url in cache;
+    // Fixed needs proof: the new crawl opened the page again. One it did not come across (removed, no longer linked, kept
+    // out by robots.txt, or not reached yet) or that failed to load says nothing about its title or description.
+    const aboutTheAddress = /^(status|redirect):/.test(id);
+    const visited = ({ url }: CrawlRecord) => url in cache && (aboutTheAddress || (cache[url].status > 0 && cache[url].status < 400));
     return {
       stillOpen: now.filter((r) => was.has(r.url)), // the order rows are listed in: open ones first
       new: now.filter((r) => !was.has(r.url)),
@@ -155,6 +168,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   const notes = [
     latest.done ? "" : "The new crawl is not finished: run crawl_site (without reset) until done.",
     previous.done ? "" : "The earlier crawl was not finished, so some 'new' pages may just not have been visited then.",
+    compareOrphans ? "" : "Orphaned pages can only be compared after two complete crawls.",
   ].filter(Boolean);
   const head = {
     siteUrl,
@@ -165,14 +179,21 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
 
   if (!rule) {
     const rules = [...after.rules.keys()].flatMap((id) => {
+      if (!compareOrphans && id === "links:orphan") return [];
       const c = changes(id);
       const counts = { rule: id, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length };
       const open = c.notRecrawled.length;
       return counts.fixed + counts.new + counts.stillOpen + open ? [open ? { ...counts, notRecrawled: open } : counts] : [];
     });
-    return { ...head, rules, hint: "For the pages behind a count, call site_audit with compare: true and that rule." };
+    return {
+      ...head,
+      rules,
+      ...(latest.done && rules.some((r) => "notRecrawled" in r) && { notRecrawled: "Pages the new crawl did not come across or could not open: removed, no longer linked, or blocked. Don't call them fixed without checking." }),
+      hint: "For the pages behind a count, call site_audit with compare: true and that rule.",
+    };
   }
 
+  if (!compareOrphans && rule === "links:orphan") return { ...head, rule, total: 0, offset, pages: [] };
   const c = changes(rule);
   const change = new Map<CrawlRecord, string>(Object.entries(c).flatMap(([name, recs]) => recs.map((r) => [r, name] as const)));
   const detail = after.rules.get(rule)!.detail;
@@ -181,7 +202,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   return { ...head, rule, ...rows };
 }
 
-function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; rules: Map<string, Rule> } {
+function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolean; remaining?: number } = crawlStatus(siteUrl)): { audit: SiteAudit; rules: Map<string, Rule> } {
   const records = Object.values(cache);
 
   // --- internal-link graph (in-degree) ---
@@ -215,9 +236,13 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   const html200 = records.filter((r) => r.status === 200 && (r.contentType ?? "").includes("text/html"));
 
   // orphans: reachable 200 HTML pages nothing links to (excludes homepages at path "/")
-  const orphans = html200.filter(
-    (r) => pathOf(r.url) !== "/" && (inDegree.get(normKey(r.url)) ?? 0) === 0
-  );
+  const orphans = status.done ? html200.filter(
+    (r) => pathOf(r.url) !== "/" && normKey(r.url) !== normKey(siteUrl) && !inDegree.has(normKey(r.url))
+  ) : [];
+
+  const built = new Map<string, number>();
+  for (const { platform } of html200) if (platform) built.set(platform, (built.get(platform) ?? 0) + 1);
+  const platform = [...built].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
   const findings: Finding[] = [];
   const rules = new Map<string, Rule>();
@@ -235,6 +260,8 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
     const finding: Finding | undefined = urls.length
       ? { id, severity, title, why, whatToDo, technical: opts.technical, count: urls.length, sampleUrls: urls.slice(0, 10) }
       : undefined;
+    const steps = finding && stepsFor(id, platform);
+    if (steps) finding.steps = steps;
     if (finding) findings.push(finding);
     rules.set(id, { finding, records: recs, detail: opts.detail });
   };
@@ -260,6 +287,9 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   const noidx = records.filter((r) => r.status === 200 && r.noindex);
   add("warning", "index:noindex", noidx, `${noidx.length} crawlable page${noidx.length > 1 ? "s have" : " has"} a noindex instruction`, "These pages load fine but tell Google to keep them out of search (via meta robots or X-Robots-Tag). Fine if intentional, a silent traffic leak if not.", "Confirm each of these should be hidden; remove the noindex from any that should rank.", { detail: (r) => ({ metaRobots: r.metaRobots, xRobotsTag: r.xRobotsTag }) });
 
+  const noSnippet = records.filter((r) => r.status === 200 && !r.noindex && hidesFromAi(r));
+  add("warning", "index:nosnippet", noSnippet, `${noSnippet.length} page${noSnippet.length > 1 ? "s forbid" : " forbids"} Google to quote ${noSnippet.length > 1 ? "them" : "it"}`, "With nosnippet or max-snippet:0, Google shows no description under the link and may not use the page in AI Overviews or AI Mode.", "Remove it from pages you want quoted and cited. To hide one passage only, put data-nosnippet on that element.", { detail: (r) => ({ metaRobots: r.metaRobots, xRobotsTag: r.xRobotsTag }) });
+
   // --- structured data validity ---
   const invalidSchema = records.filter((r) => r.schemaInvalid > 0);
   add("warning", "schema:invalid", invalidSchema, `${invalidSchema.length} page${invalidSchema.length > 1 ? "s have" : " has"} invalid structured data`, "Google silently ignores JSON-LD it can't parse, so these pages get zero rich-result benefit and you never see an error.", "Fix the JSON syntax in the structured-data scripts (validate with Google's Rich Results Test).", { detail: (r) => ({ invalidBlocks: r.schemaInvalid }) });
@@ -267,7 +297,7 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   // --- hreflang reciprocity (only when hreflang is used) ---
   const lacksReturn = (r: CrawlRecord, href: string) => {
     const target = byKey.get(normKey(href));
-    if (!target || normKey(target.url) === normKey(r.url)) return false; // off-site/self: skip
+    if (!target || target.status !== 200 || !target.contentType?.includes("text/html") || normKey(target.url) === normKey(r.url)) return false;
     return !target.hreflang.some((back) => normKey(back.href) === normKey(r.url));
   };
   const nonReciprocal = records.filter((r) => r.status === 200 && r.hreflang.some((e) => lacksReturn(r, e.href)));
@@ -363,12 +393,12 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   const noH1 = onPage.filter((r) => r.h1Count === 0);
   add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.");
   const manyH1 = onPage.filter((r) => (r.h1Count ?? 0) > 1);
-  add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Multiple H1s can dilute the page's main topic signal.", "Keep one H1 per page, with H2/H3 for subsections.", { detail: (r) => ({ h1Count: r.h1Count }) });
+  add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 per page and use H2 or H3 for the rest.", { detail: (r) => ({ h1Count: r.h1Count }) });
   const noAlt = onPage.filter((r) => r.imagesNoAlt?.length);
   add("info", "img:alt", noAlt, n(noAlt, "has images without alt text", "have images without alt text"), "Alt text helps Google understand images and is needed for accessibility.", 'Describe each meaningful image in its alt attribute; use alt="" for decorative ones.', { detail: (r) => ({ images: r.imagesNoAlt }) });
 
   // --- orphans ---
-  add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links point to them)`, "Pages nothing links to are hard for Google to discover and rank — they were only found here via the sitemap. Internal links pass authority and aid crawling.", "Add internal links to these pages from related, well-linked pages.");
+  add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links found)`, "We found no links to these pages from other pages we read. That makes them harder for Google to discover.", "Add internal links to these pages from related, well-linked pages.");
 
   // --- rank: severity, then affected-page count ---
   findings.sort((a, b) => SEV_WEIGHT[b.severity] - SEV_WEIGHT[a.severity] || (b.count ?? 0) - (a.count ?? 0));
@@ -381,37 +411,45 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   }
   const metrics = {
     total: records.length,
+    htmlPages: html200.length,
+    knownUrls: records.length + (status.remaining ?? 0),
     indexable: records.filter((r) => r.indexable).length,
     noindex: noidx.length,
     redirected: records.filter((r) => r.redirectChain.length > 0).length,
     broken: s4.length + s5.length,
     errors: errs.length,
-    orphans: orphans.length,
+    orphans: status.done ? orphans.length : null,
     statusCounts,
   };
 
   let score = 100;
   for (const f of findings) score -= (f.severity === "critical" ? 12 : f.severity === "warning" ? 5 : 1) * Math.min(3, Math.ceil((f.count ?? 1) / 5));
-  score = Math.max(0, Math.min(100, score));
+  score = Math.max(0, Math.min(findings.some((f) => f.severity === "critical") ? 84 : 100, score)); // no A with a critical finding
   const grade = score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : score >= 40 ? "D" : "F";
 
   const critical = findings.filter((f) => f.severity === "critical");
-  const headline = critical.length
-    ? `${critical.length} critical issue${critical.length > 1 ? "s" : ""} across ${records.length} crawled pages — fix these first.`
-    : findings.length
-      ? `${records.length} pages crawled, ${metrics.indexable} indexable; ${findings.length} thing${findings.length > 1 ? "s" : ""} worth improving.`
-      : `${records.length} pages crawled and nothing critical found — clean technical foundation.`;
+  // Require ten HTML pages for a sample so a few redirects can't earn an A. A finished site can be smaller.
+  const canGrade = html200.length >= (status.done ? 1 : 10);
+  const read = `Read ${html200.length} HTML page${html200.length === 1 ? "" : "s"} out of ${metrics.knownUrls} known URLs.`;
+  const scope = status.done ? "" : " This is a sample. The crawl is unfinished.";
+  const result = critical.length
+    ? `${critical.length} critical issue${critical.length > 1 ? "s" : ""} found.`
+    : findings.length ? `${findings.length} thing${findings.length > 1 ? "s" : ""} worth improving.`
+    : canGrade ? "No issues found on the pages read." : "";
+  const headline = metrics.knownUrls === 0 ? NO_CRAWL
+    : [read + scope, result, canGrade ? "" : "Too few pages to grade."].filter(Boolean).join(" ");
 
   const audit: SiteAudit = {
     siteUrl,
     crawledPages: records.length,
-    score,
-    grade,
+    done: status.done,
+    score: canGrade ? score : null,
+    grade: canGrade ? grade : null,
     headline,
+    platform,
     metrics,
     graph: { nodes: records.length, edges, orphanSample: orphans.slice(0, 10).map((r) => r.url), mostLinked },
     findings,
   };
-  if (records.length === 0) Object.assign(audit, { score: 0, grade: "F", headline: NO_CRAWL });
   return { audit, rules };
 }
