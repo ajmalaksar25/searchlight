@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { siteDir } from "./config.js";
-import { crawlStatus } from "./crawl.js";
+import { latestCrawl, type Crawl } from "./crawl.js";
+import { isHtml, pageDifference } from "./crawlcompare.js";
 import { loadCoverage } from "./coverage.js";
-import { pageCheckCounts } from "./siteaudit.js";
-import { normKey, sitesOn, type SiteShare } from "./util/web.js";
+import { pageCheckCounts, ruleChanges, type RuleChange } from "./siteaudit.js";
+import { sitesOn, type SiteShare } from "./util/web.js";
 import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
 
 /**
@@ -13,6 +14,8 @@ import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
  * provable. Each snapshot is the headline numbers + a compact finding list
  * derived from diagnoseSite(), stored under
  *   ~/.searchlight/sites/<hash>/snapshots/<YYYY-MM-DD>.json
+ * The crawl it was taken from is kept next to it (<key>.crawl.json.gz), because counts alone cannot prove that a page was
+ * fixed: only comparing the same page in both crawls can.
  * A later one on the same day gets the time as well (<YYYY-MM-DD>T<HH-MM-SS>.json), so a fix made and checked in one
  * afternoon keeps its "before".
  * progress_report diffs two of them into a plain-English what-changed report.
@@ -33,10 +36,8 @@ export interface PageChecks {
   done: boolean;
   pages: number;
   affected: Record<string, number>;
-  /** On how many more pages a rule could not be settled: an image gave no answer or size, or an older version crawled. */
-  notKnown?: Record<string, number>;
-  /** A short code per page read, to tell later whether two crawls read the same ones. */
-  pageIds: string;
+  /** The file with that crawl, in the same folder. */
+  crawlFile: string;
 }
 
 export interface Snapshot {
@@ -73,15 +74,6 @@ function snapshotsDir(siteUrl: string): string {
   return dir;
 }
 
-function pageChecks(siteUrl: string): PageChecks | undefined {
-  const { urls, affected, notKnown } = pageCheckCounts(siteUrl);
-  if (!urls.length) return undefined;
-  const { crawledAt, done } = crawlStatus(siteUrl);
-  // Moving between www and not, or to https, does not make it another page.
-  const code = (url: string) => createHash("sha1").update(normKey(url).replace(/^https?:\/\/(www\.)?/, "")).digest("hex").slice(0, 8);
-  return { crawledAt, done, pages: urls.length, affected, ...(Object.keys(notKnown).length && { notKnown }), pageIds: [...new Set(urls.map(code))].sort().join(" ") };
-}
-
 function compactFinding(f: { id: string; severity: Severity; title: string; count?: number }): SnapshotFinding {
   return { id: f.id, severity: f.severity, title: f.title, count: f.count };
 }
@@ -89,10 +81,18 @@ function compactFinding(f: { id: string; severity: Severity; title: string; coun
 /** Capture the current diagnosis and keep it, next to any earlier snapshot. Returns it with the key it is saved under. */
 export async function captureSnapshot(siteUrl: string): Promise<{ key: string; snapshot: Snapshot }> {
   const d = await diagnoseSite(siteUrl);
+  const crawl = latestCrawl(siteUrl);
+  const { pages, affected } = pageCheckCounts(siteUrl, crawl);
+  const dir = snapshotsDir(siteUrl);
+  const capturedAt = new Date().toISOString();
+  const taken = (key: string) => fs.existsSync(path.join(dir, `${key}.json`));
+  let key = capturedAt.slice(0, 10);
+  for (let at = Date.parse(capturedAt); taken(key); at += 1000) key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
+  const crawlFile = `${key}.crawl.json.gz`;
   const snapshot: Snapshot = {
     siteUrl,
-    date: todayUTC(),
-    capturedAt: new Date().toISOString(),
+    date: capturedAt.slice(0, 10),
+    capturedAt,
     scoreVersion: 2,
     hostsLeftOut: d.hostsLeftOut,
     healthScore: d.healthScore,
@@ -105,14 +105,11 @@ export async function captureSnapshot(siteUrl: string): Promise<{ key: string; s
       looksScaryButFine: d.triage.looksScaryButFine.length,
       working: d.triage.working.length,
     },
-    pageChecks: pageChecks(siteUrl),
-    ...sitesOn(siteUrl, new Set([...Object.keys(loadCoverage(siteUrl)), ...pageCheckCounts(siteUrl).urls])),
+    ...(pages && { pageChecks: { crawledAt: crawl.crawledAt, done: crawl.done, pages, affected, crawlFile } }),
+    ...sitesOn(siteUrl, new Set([...Object.keys(loadCoverage(siteUrl)), ...Object.values(crawl.records).filter(isHtml).map((r) => r.url)]), Object.keys(crawl.records)),
     findings: [...d.triage.fixNow, ...d.triage.worthImproving].map(compactFinding),
   };
-  const dir = snapshotsDir(siteUrl);
-  const taken = (key: string) => fs.existsSync(path.join(dir, `${key}.json`));
-  let key = snapshot.date;
-  for (let at = Date.parse(snapshot.capturedAt); taken(key); at += 1000) key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
+  if (pages) fs.writeFileSync(path.join(dir, crawlFile), gzipSync(JSON.stringify(crawl)));
   fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(snapshot, null, 2));
   return { key, snapshot };
 }
@@ -157,12 +154,6 @@ export interface MetricDelta {
 /** Like MetricDelta, for numbers that are null when Search Console could not be read. */
 export type NullableDelta = { [K in keyof MetricDelta]: number | null };
 
-export interface PageCheckChange {
-  rule: string;
-  before: number;
-  after: number;
-}
-
 export interface ProgressReport {
   siteUrl: string;
   from: { date: string; capturedAt: string };
@@ -170,6 +161,7 @@ export interface ProgressReport {
   headline: string;
   healthScore: NullableDelta & { grade: { from: string | null; to: string | null } };
   hostsLeftOut: { from: Snapshot["hostsLeftOut"]; to: Snapshot["hostsLeftOut"] };
+  sites?: SiteShare[];
   scopeNote?: string;
   metrics: {
     indexed: MetricDelta;
@@ -182,13 +174,14 @@ export interface ProgressReport {
   };
   /** How many pages each site_audit rule affected, before and after. */
   pageChecks?: {
-    from: Omit<PageChecks, "affected" | "pageIds">;
-    to: Omit<PageChecks, "affected" | "pageIds">;
-    improved: PageCheckChange[];
-    worse: PageCheckChange[];
-    unchanged: PageCheckChange[];
-    /** Counts that say nothing about the work: the crawls read other pages, or one could not check for this. */
-    notComparable?: PageCheckChange[];
+    from: Omit<PageChecks, "affected" | "crawlFile">;
+    to: Omit<PageChecks, "affected" | "crawlFile">;
+    /** Compared page by page: more pages proven fixed than newly affected, the other way round, or as many. */
+    improved: RuleChange[];
+    worse: RuleChange[];
+    unchanged: RuleChange[];
+    /** Nothing proven either way: one of the crawls did not read those pages, or could not check them for this. */
+    notComparable?: RuleChange[];
     note?: string;
   };
   issues: {
@@ -202,35 +195,39 @@ function delta(from: number, to: number): MetricDelta {
   return { from, to, change: to - from };
 }
 
-function diffPageChecks(from?: PageChecks, to?: PageChecks): ProgressReport["pageChecks"] {
-  if (!from || !to) return undefined;
-  const all = [...new Set([...Object.keys(from.affected), ...Object.keys(to.affected)])].map((rule) => ({ rule, before: from.affected[rule] ?? 0, after: to.affected[rule] ?? 0 }));
-  const head = ({ affected: _, pageIds: __, ...rest }: PageChecks) => rest;
-  const [a, b] = [new Set(from.pageIds.split(" ")), new Set(to.pageIds.split(" "))];
-  const onlyOne = [...a].filter((id) => !b.has(id)).length + [...b].filter((id) => !a.has(id)).length;
-  const samePages = onlyOne <= Math.max(a.size, b.size) / 10;
-  // A count that moved no more than the pages it could not settle proves nothing.
-  const settled = ({ rule, before, after }: PageCheckChange) => {
-    const lost = (to.notKnown?.[rule] ?? 0) - (from.notKnown?.[rule] ?? 0);
-    return before === after || (after < before ? before - after > lost : after - before > -lost);
-  };
-  const comparable = (r: PageCheckChange) => samePages && settled(r);
-  const rules = all.filter(comparable);
-  const notComparable = all.filter((r) => !comparable(r));
+/** The crawl a snapshot was taken from. */
+function loadSnapshotCrawl({ siteUrl, pageChecks }: Snapshot): Crawl | null {
+  try {
+    return JSON.parse(gunzipSync(fs.readFileSync(path.join(siteDir(siteUrl), "snapshots", path.basename(pageChecks!.crawlFile)))).toString("utf8")) as Crawl;
+  } catch {
+    return null;
+  }
+}
+
+function diffPageChecks(from: Snapshot, to: Snapshot): ProgressReport["pageChecks"] {
+  if (!from.pageChecks || !to.pageChecks) return undefined;
+  const head = ({ affected: _, crawlFile: __, ...rest }: PageChecks) => rest;
+  const heads = { from: head(from.pageChecks), to: head(to.pageChecks) };
+  const [before, after] = [loadSnapshotCrawl(from), loadSnapshotCrawl(to)];
+  if (!before || !after) {
+    return { ...heads, improved: [], worse: [], unchanged: [], note: "The pages are not compared: the crawl kept with one of these snapshots (.crawl.json.gz) is missing or unreadable." };
+  }
+  const { onlyBefore, onlyNow } = pageDifference(before, after);
+  const rules = ruleChanges(to.siteUrl, before, after);
+  const notComparable = rules.filter((r) => !r.fixed && !r.new && !r.stillOpen);
+  const compared = rules.filter((r) => !notComparable.includes(r));
+  const unproven = rules.some((r) => r.notRecrawled || r.notCheckedBefore);
   const note = [
-    from.crawledAt === to.crawledAt ? "Both snapshots hold the same crawl, so nothing can have changed. Run crawl_site with reset: true, then snapshot_baseline again." : "",
-    from.done && to.done ? "" : "One of the crawls was not finished, so its counts are too low.",
-    !onlyOne ? ""
-      : samePages ? `${onlyOne} page${onlyOne === 1 ? " was" : "s were"} read by only one of the crawls, so a difference that small can come from that.`
-      : `${onlyOne} pages were read by only one of the crawls, so the counts are not compared. site_audit with compare: true compares page by page.`,
-    samePages && notComparable.length ? "Under notComparable: image checks that one of the crawls could not finish, so the difference proves nothing." : "",
+    from.pageChecks.crawledAt === to.pageChecks.crawledAt ? "Both snapshots hold the same crawl, so nothing can have changed. Run crawl_site with reset: true, then snapshot_baseline again." : "",
+    before.done && after.done ? "" : "One of the crawls was not finished, so its counts are too low and orphaned pages are not compared.",
+    onlyBefore + onlyNow ? `The crawls did not read the same pages (${onlyNow} only in the later one, ${onlyBefore} only in the earlier one).` : "",
+    unproven ? "Report fixed and new, not the difference between before and after: under notRecrawled and notCheckedBefore are pages one of the crawls could not read or check, so nothing is proven about them." : "",
   ].filter(Boolean).join(" ");
   return {
-    from: head(from),
-    to: head(to),
-    improved: rules.filter((r) => r.after < r.before),
-    worse: rules.filter((r) => r.after > r.before),
-    unchanged: rules.filter((r) => r.after === r.before),
+    ...heads,
+    improved: compared.filter((r) => r.fixed > r.new),
+    worse: compared.filter((r) => r.new > r.fixed),
+    unchanged: compared.filter((r) => r.fixed === r.new),
     ...(notComparable.length && { notComparable }),
     ...(note && { note }),
   };
@@ -267,6 +264,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   };
   const clicks = traffic(from.metrics.clicks28d, to.metrics.clicks28d);
 
+  const mixed = [to, from].find((s) => s.scopeNote);
   const parts: string[] = [];
   if (!sameScoring) {
     parts.push("Health grades are not comparable because the scoring method changed");
@@ -280,8 +278,8 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (indexedChange !== 0) parts.push(`${indexedChange > 0 ? "+" : ""}${indexedChange} indexed pages`);
   if (resolved.length > 0) parts.push(`${resolved.length} issue${resolved.length > 1 ? "s" : ""} resolved`);
   if (newly.length > 0) parts.push(`${newly.length} new issue${newly.length > 1 ? "s" : ""}`);
-  const checks = diffPageChecks(from.pageChecks, to.pageChecks);
-  if (checks?.improved.length) parts.push(`Fewer pages affected in ${checks.improved.length} page check${checks.improved.length > 1 ? "s" : ""}`);
+  const checks = diffPageChecks(from, to);
+  if (checks?.improved.length) parts.push(`Pages fixed in ${checks.improved.length} page check${checks.improved.length > 1 ? "s" : ""}`);
   if (checks?.worse.length) parts.push(`More pages affected in ${checks.worse.length} page check${checks.worse.length > 1 ? "s" : ""}`);
   if (!sameHosts) parts.push("Search traffic is not comparable because different subdomains were left out (hostsLeftOut)");
   if (clicks.change) parts.push(`${clicks.change > 0 ? "+" : ""}${clicks.change} clicks (28d)`);
@@ -298,7 +296,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
     headline,
     healthScore: { ...health, grade: { from: from.grade, to: to.grade } },
     hostsLeftOut: { from: from.hostsLeftOut, to: to.hostsLeftOut },
-    ...((to.scopeNote ?? from.scopeNote) && { scopeNote: to.scopeNote ?? from.scopeNote }),
+    ...(mixed && { sites: mixed.sites, scopeNote: mixed.scopeNote }),
     metrics: {
       indexed: delta(from.metrics.indexed, to.metrics.indexed),
       notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),

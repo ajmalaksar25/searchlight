@@ -31,10 +31,9 @@ export const register: ToolModule = (server, ctx) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const { key, snapshot } = await captureSnapshot(resolved);
-        const { pageIds: _, ...pageChecks } = snapshot.pageChecks ?? { pageIds: "" }; // thousands of codes nobody reads
         return ok({
           saved: key,
-          snapshot: { ...snapshot, ...(snapshot.pageChecks && { pageChecks }) },
+          snapshot,
           ...(!snapshot.pageChecks && { missing: "No crawl yet, so the page checks (titles, canonicals, broken links) are not in this snapshot. Run crawl_site until done, then snapshot_baseline again, before changing anything." }),
           hint: "Baseline saved. Make your fixes, then run snapshot_baseline again and progress_report to see the delta.",
         });
@@ -80,7 +79,7 @@ export const register: ToolModule = (server, ctx) => {
       title: "Progress report (diff two baseline snapshots)",
       description:
         "Compare two snapshots and report health changes when both grades use the same method, indexed/traffic " +
-        "deltas, how many pages each page check affects before and after, and which issues were RESOLVED, which are NEW, and which PERSIST. Defaults to oldest→newest; pass " +
+        "deltas, per page check how many pages are proven fixed, new or still affected, and which issues were RESOLVED, which are NEW, and which PERSIST. Defaults to oldest→newest; pass " +
         "from/to (from list_snapshots) to compare specific ones. This is how before→after is proven.",
       inputSchema: {
         siteUrl: siteUrlOptional,

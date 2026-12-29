@@ -31,6 +31,16 @@ export function quotaUsedToday(siteUrl: string): number {
   return q[todayUTC()] ?? 0;
 }
 
+/**
+ * Take up to `n` URL Inspection calls from today's per-property quota, before making them, and say how many there were
+ * left to take. Checking and taking is one step, so calls that run side by side cannot use the same one.
+ */
+export function takeQuota(siteUrl: string, n: number, limit: number): number {
+  const granted = Math.max(0, Math.min(n, limit - quotaUsedToday(siteUrl)));
+  if (granted) addQuota(siteUrl, granted);
+  return granted;
+}
+
 /** Record `n` URL Inspection calls against today's per-property quota. */
 export function addQuota(siteUrl: string, n: number): void {
   const q = readSiteJson<Record<string, number>>(siteUrl, "quota.json", {});

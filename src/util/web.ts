@@ -49,15 +49,20 @@ export interface SiteShare {
   pages: number;
 }
 
-/** The separate sites behind the pages read for a domain property, largest first, when there is more than one. */
-export function sitesOn(siteUrl: string, urls: Iterable<string>): { sites: SiteShare[]; scopeNote: string } | undefined {
+/**
+ * The separate sites behind the results for a domain property, largest first, when there is more than one. `others` are
+ * addresses that count in the results without being a page that was read, such as a broken link.
+ */
+export function sitesOn(siteUrl: string, urls: Iterable<string>, others: Iterable<string> = []): { sites: SiteShare[]; scopeNote: string } | undefined {
   if (!siteUrl.startsWith("sc-domain:")) return undefined;
   const pages = new Map<string, number>();
-  for (const url of urls) {
-    if (!URL.canParse(url)) continue;
+  const add = (url: string, n: number) => {
+    if (!URL.canParse(url)) return;
     const host = new URL(url).host.replace(/^www\./, "");
-    pages.set(host, (pages.get(host) ?? 0) + 1);
-  }
+    pages.set(host, (pages.get(host) ?? 0) + n);
+  };
+  for (const url of urls) add(url, 1);
+  for (const url of others) add(url, 0);
   if (pages.size < 2) return undefined;
   const sites = [...pages].map(([host, n]) => ({ host, pages: n })).sort((a, b) => b.pages - a.pages);
   const main = siteUrl.slice("sc-domain:".length);

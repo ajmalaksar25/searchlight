@@ -242,8 +242,11 @@ you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
 what to fix and the pages linking to it, paged by `offset`.
 For before and after: fix, run `crawl_site` with `reset: true`, then `site_audit` with `compare: true`
-for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. If the two crawls read
-different pages, it says not to compare the grades.
+for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. A page is only called
+fixed when the new crawl read it again without the problem, and only called new when the earlier one read it without. A
+broken link is fixed when every page that had it was read again and none has it. Whatever one of the crawls could not see
+(a blocked page, an image that gave no answer) is listed apart. If the two crawls read different pages, it says not to
+compare the grades.
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
@@ -253,7 +256,7 @@ them by index status.
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
 freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
 what improved — which issues resolved, which are new, and how score and traffic moved. Finish a `crawl_site` first and
-the baseline also holds how many pages each check affects, such as pages without a canonical address.
+the baseline also keeps that crawl, so the report can compare page by page, with the same proof as `site_audit`.
 
 **One site of a domain:** a domain property mixes every subdomain in one result. Write the site as
 `host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,

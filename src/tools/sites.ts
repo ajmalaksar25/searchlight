@@ -188,7 +188,13 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, report }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok({ siteUrl: resolved, report, url: buildDeepLink(await propertyFor(resolved), report) });
+        const property = await propertyFor(resolved);
+        return ok({
+          siteUrl: resolved,
+          report,
+          url: buildDeepLink(property, report),
+          ...(property !== resolved && { property, scopeNote: `This page of Search Console covers all of ${property}, not only ${resolved}. Look for the rows of that site, and check before changing anything: it applies to its neighbours too.` }),
+        });
       } catch (e) {
         return fail(e);
       }

@@ -112,9 +112,12 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
   return out;
 }
 
-/** The stream that belongs to a site, when its address says so; otherwise the first. */
-export function streamFor(streams: MeasurementStream[], siteUrl?: string): MeasurementStream {
-  return (siteUrl && streams.find((s) => URL.canParse(s.defaultUri) && hostOf(s.defaultUri) === hostOf(siteUrl))) || streams[0];
+const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
+
+/** The stream that belongs to a site by its address (www or not), the one of its own folder first. */
+export function streamFor(streams: MeasurementStream[], siteUrl: string): MeasurementStream | undefined {
+  const onHost = streams.filter((s) => URL.canParse(s.defaultUri) && hostOf(s.defaultUri) === hostOf(siteUrl));
+  return onHost.find((s) => pathOf(s.defaultUri) === (siteDomainName(siteUrl) ? "" : pathOf(siteUrl))) ?? onHost[0];
 }
 
 /** Whether a property measures a site. A domain takes in its subdomains; one host does not. */
@@ -129,7 +132,6 @@ export function measures(property: GaProperty, siteUrl: string): boolean {
  * when none does, and also when several do, with those in `candidates` to ask about.
  */
 export async function matchProperty(siteUrl: string): Promise<{ property: GaProperty | null; candidates: GaProperty[] }> {
-  const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
   const host = hostOf(siteUrl);
   const path = siteDomainName(siteUrl) ? "" : pathOf(siteUrl);
   const onHost = (await listProperties())

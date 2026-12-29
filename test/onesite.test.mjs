@@ -168,10 +168,10 @@ test("a baseline holds the page checks, and the report shows them before and aft
   for (const url of Object.keys(pages)) pages[url] += `<link rel="canonical" href="${url}">`;
   await crawlSite(site, { reset: true });
   const report = diffSnapshots(before, (await captureSnapshot(site)).snapshot);
-  assert.deepEqual(report.pageChecks.improved, [{ rule: "canonical:missing", before: 2, after: 0 }]);
+  assert.deepEqual(report.pageChecks.improved, [{ rule: "canonical:missing", before: 2, after: 0, fixed: 2, new: 0, stillOpen: 0 }]);
   assert.deepEqual(report.pageChecks.worse, []);
   assert.equal(report.pageChecks.note, undefined);
-  assert.match(report.headline, /Fewer pages affected in 1 page check/);
+  assert.match(report.headline, /Pages fixed in 1 page check/);
 });
 
 test("a crawl saved before images were checked does not make old images look new", async () => {

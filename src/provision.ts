@@ -113,7 +113,7 @@ function verificationInstructions(id: SiteIdentity, method: string, token: strin
   if (id.isDomain || method.startsWith("DNS")) {
     return (
       `This is a domain property — it can only be verified via DNS. Add this TXT record at your DNS host ` +
-      `(e.g. Cloudflare → DNS → Add record): Type=TXT, Name=@, Content="${token}", Proxy=DNS only. ` +
+      `(e.g. Cloudflare → DNS → Add record): Type=TXT, Name=${id.identifier} (many hosts write @ for the main domain), Content="${token}", Proxy=DNS only. ` +
       `Wait a few minutes for propagation, then call verify_site again.`
     );
   }

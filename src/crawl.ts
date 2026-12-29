@@ -75,7 +75,7 @@ interface CrawlState {
   lastRunAt?: string;
   done: boolean;
   frontier: { url: string; depth: number }[];
-  /** robots.txt rules (User-agent: *) keyed by origin host. */
+  /** robots.txt rules (User-agent: *) by origin: http and https each have their own file. */
   robots: RobotsMap;
   origins: string[];
   pendingSeeds?: Seed[];
@@ -93,6 +93,7 @@ interface ImageAnswer {
   status: number; // 0 = not known
   kb?: number;
   html?: boolean; // a page instead of a picture
+  empty?: true; // a file of 0 bytes
   noAnswer?: true; // asked, but it did not answer in time; otherwise a status of 0 means we may not ask
 }
 export type ImageAnswers = Record<string, ImageAnswer | null>;
@@ -100,7 +101,7 @@ export type ImageAnswers = Record<string, ImageAnswer | null>;
 /** Whether the server's answer settles if an image loads. A refusal (401, 403, 429) may be meant for crawlers only. */
 export const loadKnown = (a?: ImageAnswer | null): boolean => !!a && (a.status === 200 || a.status === 404 || a.status === 410 || a.status >= 500);
 /** Whether it settles how heavy the image is. */
-export const weightKnown = (a?: ImageAnswer | null): boolean => loadKnown(a) && (a!.status !== 200 || !!a!.html || a!.kb !== undefined);
+export const weightKnown = (a?: ImageAnswer | null): boolean => loadKnown(a) && (a!.status !== 200 || !!a!.html || !!a!.empty || a!.kb !== undefined);
 
 type Seed =
   | { kind: "robots"; origin: string }
@@ -126,13 +127,8 @@ function normalize(href: string, base: string): string | null {
   }
 }
 
-function hostOf(url: string): string | null {
-  try {
-    return new URL(url).host.toLowerCase();
-  } catch {
-    return null;
-  }
-}
+const hostOf = (url: string): string | null => (URL.canParse(url) ? new URL(url).host : null);
+const originOf = (url: string): string => (URL.canParse(url) ? new URL(url).origin : "");
 
 function originsFor(siteUrl: string): string[] {
   const d = siteDomainName(siteUrl);
@@ -164,8 +160,7 @@ export function parseRobots(text: string): Robots {
 type RobotsMap = Record<string, { disallow: string[]; allow: string[] }>;
 
 function isDisallowed(url: string, robots: RobotsMap): boolean {
-  const h = hostOf(url);
-  const rules = h ? robots[h] : undefined;
+  const rules = robots[originOf(url)];
   if (!rules?.disallow.length) return false;
   let path: string;
   try {
@@ -181,10 +176,9 @@ function isDisallowed(url: string, robots: RobotsMap): boolean {
 
 /** Fetch an origin's robots.txt, remember its rules, and return its sitemaps. Throws if unreadable. */
 async function loadRobots(origin: string, robots: RobotsMap, budget?: AbortSignal): Promise<string[]> {
-  const host = hostOf(origin) ?? origin;
-  robots[host] = { disallow: [], allow: [] };
+  robots[origin] = { disallow: [], allow: [] };
   const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA, budget));
-  robots[host] = { disallow, allow };
+  robots[origin] = { disallow, allow };
   return sitemaps;
 }
 
@@ -326,18 +320,18 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
 
   const mayGo = (url: string) => inSite(url) || publicHost(url);
   const rules = new Map<string, Promise<void>>(); // one request for robots.txt, however many images wait for it
-  const readRules = async (origin: string, host: string) => {
+  const readRules = async (origin: string) => {
     const res = await askFor(origin + "/robots.txt", mayGo, budget).catch(() => null);
     const text = res?.status === 200 ? await res.text().catch(() => "") : "";
     const { disallow, allow } = parseRobots(text);
-    if (!budget?.aborted) state.robots[host] = { disallow, allow };
+    if (!budget?.aborted) state.robots[origin] = { disallow, allow };
   };
   const allowed = async (url: string) => {
     if (!mayGo(url)) return false;
-    const { host, origin } = new URL(url);
-    if (!state.robots[host]) {
-      if (!rules.has(host)) rules.set(host, readRules(origin, host));
-      await rules.get(host);
+    const { origin } = new URL(url);
+    if (!state.robots[origin]) {
+      if (!rules.has(origin)) rules.set(origin, readRules(origin));
+      await rules.get(origin);
       budget?.throwIfAborted();
     }
     return !isDisallowed(url, state.robots);
@@ -347,10 +341,12 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
     const res = await askFor(url, allowed, budget);
     if (!res) return { status: 0 };
     await res.body?.cancel();
-    const bytes = Number(res.headers.get("content-length"));
+    const length = res.headers.get("content-length");
+    const bytes = Number(length);
     return {
       status: res.status,
       ...(bytes > 0 && { kb: Math.round(bytes / 1024) }),
+      ...(length?.trim() === "0" && { empty: true as const }),
       ...(res.headers.get("content-type")?.includes("text/html") && { html: true }),
     };
   };
@@ -367,7 +363,7 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
 
   for (const r of pages) {
     const share = r.shareImage && images[r.shareImage];
-    const broken = share && ([404, 410].includes(share.status) || share.status >= 500 || (share.status === 200 && share.html));
+    const broken = share && ([404, 410].includes(share.status) || share.status >= 500 || (share.status === 200 && (share.html || share.empty)));
     if (broken) r.brokenShareImage = { url: r.shareImage!, status: share.status };
     const heavy = (r.images ?? []).flatMap((url) => (images[url]?.status === 200 && !images[url].html && (images[url].kb ?? 0) > HEAVY_IMAGE_KB ? [{ url, kb: images[url].kb! }] : []));
     if (heavy.length) r.heavyImages = heavy;
@@ -448,27 +444,29 @@ export function crawlStatus(siteUrl: string): { crawledAt?: string; done: boolea
   return { crawledAt: state?.lastRunAt, done: !!state?.done && !remaining && !state.pendingSeeds?.length, remaining };
 }
 
-export interface PreviousCrawl {
+/** A crawl with all that a later comparison needs. */
+export interface Crawl {
   crawledAt?: string;
   done: boolean;
+  remaining?: number;
   records: CrawlCache;
-  images?: ImageAnswers;
+  images?: ImageAnswers; // what the servers said about the images on its pages
 }
 
-/** What the latest crawl learned about the images on its pages. */
-export const loadImageAnswers = (siteUrl: string): ImageAnswers | undefined =>
-  readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null)?.images;
+export function latestCrawl(siteUrl: string): Crawl {
+  const images = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null)?.images;
+  return { ...crawlStatus(siteUrl), records: loadCrawl(siteUrl), images };
+}
 
-export function loadPreviousCrawl(siteUrl: string): PreviousCrawl | null {
-  return readSiteJson<PreviousCrawl | null>(siteUrl, "crawl-previous.json", null);
+export function loadPreviousCrawl(siteUrl: string): Crawl | null {
+  return readSiteJson<Crawl | null>(siteUrl, "crawl-previous.json", null);
 }
 
 /** Keep the crawl a reset is about to replace, to compare against. A half-done one never replaces a finished one. */
 function keepPrevious(siteUrl: string): void {
-  const records = loadCrawl(siteUrl);
-  const status = crawlStatus(siteUrl);
-  if (Object.keys(records).length === 0 || (!status.done && loadPreviousCrawl(siteUrl)?.done)) return;
-  writeSiteJson(siteUrl, "crawl-previous.json", { ...status, records, images: loadImageAnswers(siteUrl) });
+  const crawl = latestCrawl(siteUrl);
+  if (Object.keys(crawl.records).length === 0 || (!crawl.done && loadPreviousCrawl(siteUrl)?.done)) return;
+  writeSiteJson(siteUrl, "crawl-previous.json", crawl);
 }
 
 export interface CrawlProgress {
@@ -581,11 +579,11 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     const batchSize = Math.min(CONCURRENCY, maxPages - crawledThisRun, CRAWL_CAP - total);
     while (state.frontier.length && batch.length < batchSize) {
       const item = state.frontier[0];
-      const host = hostOf(item.url);
-      if (host && !state.robots[host]) {
-        await loadRobots(new URL(item.url).origin, state.robots, budget).catch(() => {});
+      const origin = originOf(item.url);
+      if (origin && !state.robots[origin]) {
+        await loadRobots(origin, state.robots, budget).catch(() => {});
         if (budget?.aborted) {
-          delete state.robots[host]; // retry before visiting this host
+          delete state.robots[origin]; // retry before visiting this host
           break;
         }
       }

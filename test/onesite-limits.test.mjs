@@ -1,9 +1,8 @@
-// What an independent review of "one site of a domain" found: neighbours touched, counts mixed, and proof claimed without any.
-import { test, beforeEach, afterEach } from "node:test";
+// What two independent reviews of "one site of a domain" found: neighbours touched, counts mixed, and proof claimed without any.
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import google from "../test-support/fake-google.cjs";
+import { account, blocked, call, image, rule, web } from "../test-support/one-site.mjs";
 
-process.env.SEARCHLIGHT_ENABLE_WRITE = "1";
 const { normalizeSite, defaultSite } = await import("../dist/config.js");
 const { boundaryFor } = await import("../dist/util/web.js");
 const { runSearchAnalytics } = await import("../dist/gsc.js");
@@ -12,49 +11,6 @@ const { crawlSite, loadCrawl } = await import("../dist/crawl.js");
 const { siteAudit, siteAuditCompare } = await import("../dist/siteaudit.js");
 const { captureSnapshot, diffSnapshots } = await import("../dist/snapshot.js");
 const { addQuota, quotaUsedToday, readSiteJson, writeSiteJson } = await import("../dist/cache.js");
-const { ToolContext } = await import("../dist/context.js");
-
-const handlers = {};
-for (const file of ["sitemaps", "inspection", "setup", "ga", "snapshot"]) {
-  (await import(`../dist/tools/${file}.js`)).register({ registerTool: (name, _, handler) => (handlers[name] = handler) }, new ToolContext());
-}
-const call = async (name, args) => {
-  const result = await handlers[name](args);
-  if (result.isError) throw new Error(result.content[0].text);
-  return JSON.parse(result.content[0].text);
-};
-
-const realFetch = globalThis.fetch;
-beforeEach(() => google.signIn());
-afterEach(() => ((globalThis.fetch = realFetch), (google.state.api = () => ({}))));
-
-/** url -> html, { status, body, headers }, or { hangs: true }. A host nobody serves fails like DNS does. */
-function web(pages) {
-  const asked = [];
-  globalThis.fetch = async (url, { signal } = {}) => {
-    asked.push(String(url));
-    const p = typeof pages[url] === "string" ? { body: pages[url] } : (pages[url] ?? { status: 404 });
-    if (p.hangs) {
-      // An open connection keeps Node running, a timeout signal alone does not: Node 20 and 22 would stop here.
-      const open = setInterval(() => {}, 1000);
-      return new Promise((_, reject) => signal.addEventListener("abort", () => (clearInterval(open), reject(signal.reason)), { once: true }));
-    }
-    if (p.fails || !Object.keys(pages).some((u) => new URL(u).host === new URL(url).host)) throw new TypeError("fetch failed");
-    return new Response(p.body ?? "", { status: p.status ?? 200, headers: { "content-type": "text/html", ...p.headers } });
-  };
-  return asked;
-}
-const image = (kb) => ({ headers: { "content-type": "image/png", "content-length": String(kb * 1024) } });
-
-function account(properties, more = () => undefined) {
-  const calls = [];
-  google.state.api = (url, body) => {
-    calls.push({ url: decodeURIComponent(url), body });
-    return more(url, body) ?? (url.endsWith("/sites") ? { siteEntry: properties.map((siteUrl) => ({ siteUrl, permissionLevel: "siteOwner" })) } : {});
-  };
-  return calls;
-}
-const rule = (cmp, id) => cmp.rules.find((r) => r.rule === id);
 
 test("a sitemap or page of a neighbour is refused before Google is asked", async () => {
   const calls = account(["sc-domain:parent.test"]);
@@ -201,7 +157,7 @@ test("a baseline does not turn a check it could not do into a zero", async () =>
   await crawlSite(url, { reset: true });
   const { pageChecks, headline } = diffSnapshots(before, (await captureSnapshot(url)).snapshot);
   assert.deepEqual(pageChecks.worse, []);
-  assert.deepEqual(pageChecks.notComparable, [{ rule: "img:heavy", before: 0, after: 1 }]);
+  assert.deepEqual(pageChecks.notComparable, [{ rule: "img:heavy", before: 0, after: 1, fixed: 0, new: 0, stillOpen: 0, notCheckedBefore: 1 }]);
   assert.doesNotMatch(headline, /More pages affected/);
 });
 
@@ -220,7 +176,7 @@ test("other pages in the same number are not progress; the same pages under www 
   };
   const other = await compare({ "https://swap.test/": '<title>H</title><a href="/b">b</a>', "https://swap.test/b": "<title>B</title>" });
   assert.deepEqual(other.pageChecks.improved, []);
-  assert.match(other.pageChecks.note, /2 pages were read by only one/);
+  assert.match(other.pageChecks.note, /1 only in the later one, 1 only in the earlier one/);
   assert.doesNotMatch(other.headline, /page check/);
   const moved = await compare({ "https://www.swap.test/": '<title>H</title><a href="/a">a</a>', "https://www.swap.test/a": "<title>A</title>" });
   assert.ok(moved.pageChecks.improved.some((r) => r.rule === "title:missing"));
@@ -233,7 +189,6 @@ test("a baseline that mixes sites says so without any coverage data, and so does
   await crawlSite(url);
   const saved = await call("snapshot_baseline", { siteUrl: url });
   assert.match(saved.snapshot.scopeNote, /"host:two\.test"/);
-  assert.equal(saved.snapshot.pageChecks.pageIds, undefined, "the codes stay in the file");
   const { snapshot } = await captureSnapshot(url);
   assert.match(diffSnapshots(snapshot, snapshot).scopeNote, /mix 2 sites/);
 });
@@ -264,4 +219,62 @@ test("the 31st image of a page counts too, and a baseline counts pages, not path
   assert.equal(pageChecks.affected["img:heavy"], 1);
   assert.equal(pageChecks.affected["dup:url-params"], 2);
   assert.equal(readSiteJson(url, "crawl-state.json", {}).done, true);
+});
+
+// ---------- Google: the right property, the right tag, the shared quota ----------
+
+test("verifying one site asks for the domain property it is read through", async () => {
+  const calls = account([], (url, body) => (url.includes("siteVerification") || url.includes("webResource") ? { token: "t", owners: [], ...body } : undefined));
+  const site = { siteUrl: "host:prefix.test" };
+  const asked = await call("get_verification_token", site);
+  assert.deepEqual([asked.method, asked.identifier], ["DNS_TXT", "prefix.test"]);
+  const done = await call("verify_site", site);
+  assert.match(done.next, /property of type Domain/);
+  assert.equal(calls.length, 2);
+  await assert.rejects(call("verify_site", { ...site, method: "META" }), /DNS record only/);
+  assert.equal(calls.length, 2);
+});
+
+test("a neighbour's Analytics tag is never offered for this site", async () => {
+  let streams = [["https://shop.parent.test", "G-SHOP"]];
+  account(["sc-domain:parent.test"], (url) => {
+    if (url.includes("dataStreams")) return { dataStreams: streams.map(([defaultUri, measurementId]) => ({ name: "x/1", webStreamData: { defaultUri, measurementId } })) };
+  });
+  const refused = await call("ga_measurement_id", { siteUrl: "host:parent.test", propertyId: "7" });
+  assert.deepEqual([refused.found, refused.gtagSnippet], [false, undefined]);
+  streams = [...streams, ["https://www.parent.test", "G-MAIN"]];
+  await call("use_site", { site: "host:parent.test" });
+  assert.equal((await call("ga_measurement_id", { propertyId: "7" })).measurementId, "G-MAIN", "the active site picks its stream");
+  await call("use_site", { site: "host:elsewhere.test" });
+  assert.equal((await call("ga_measurement_id", { propertyId: "7" })).found, false);
+});
+
+test("inspections side by side cannot pass the shared quota", async () => {
+  const calls = account(["sc-domain:race.test"]);
+  addQuota("sc-domain:race.test", 1999);
+  const results = await Promise.allSettled(["race.test", "shop.race.test"].map((h) => call("inspect_url", { siteUrl: `host:${h}`, inspectionUrl: `https://${h}/` })));
+  assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(calls.filter((c) => c.url.includes("urlInspection")).length, 1);
+  assert.equal(quotaUsedToday("sc-domain:race.test"), 2000);
+});
+
+test("a link into Search Console says when it covers the neighbours too", async () => {
+  account(["sc-domain:company.test"]);
+  const link = await call("gsc_deep_link", { siteUrl: "host:store.company.test", report: "pageIndexing" });
+  assert.equal(link.property, "sc-domain:company.test");
+  assert.match(link.scopeNote, /covers all of sc-domain:company\.test/);
+  assert.equal((await call("gsc_deep_link", { siteUrl: "sc-domain:company.test", report: "pageIndexing" })).scopeNote, undefined);
+});
+
+// ---------- images ----------
+
+test("http and https each have their own robots.txt", async () => {
+  const asked = web({
+    "https://proto.test/": '<img src="http://proto.test/img/x.png">',
+    "http://proto.test/robots.txt": blocked("/img"),
+    "http://proto.test/img/x.png": image(1),
+  });
+  await crawlSite("host:proto.test");
+  assert.ok(asked.includes("http://proto.test/robots.txt"));
+  assert.ok(!asked.includes("http://proto.test/img/x.png"));
 });

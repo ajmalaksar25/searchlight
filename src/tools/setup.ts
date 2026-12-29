@@ -17,9 +17,12 @@ function siteToHttps(siteUrl: string): string {
   return domain ? `https://${domain}/` : siteUrl;
 }
 
-function siteDomain(siteUrl: string): string {
-  const host = siteDomainName(siteUrl) ?? (URL.canParse(siteUrl) ? new URL(siteUrl).host : siteUrl);
-  return host.toLowerCase().replace(/^www\./, "");
+/** One site of a domain is read through a domain property, so that is what has to be verified. */
+function toVerify(siteUrl: string, method?: string): string {
+  const host = oneHost(siteUrl);
+  if (!host) return siteUrl;
+  if (method && !method.startsWith("DNS")) throw new Error(`"${siteUrl}" needs a domain property, and Google verifies those by a DNS record only. Leave out the method.`);
+  return `sc-domain:${host}`;
 }
 
 export const register: ToolModule = (server, ctx) => {
@@ -145,7 +148,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await getVerificationToken(oneHost(resolved) ? siteToHttps(resolved) : resolved, method));
+        return ok(await getVerificationToken(toVerify(resolved, method), method));
       } catch (e) {
         return fail(e);
       }
@@ -165,7 +168,9 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await verifySite(oneHost(resolved) ? siteToHttps(resolved) : resolved, method));
+        const property = toVerify(resolved, method);
+        const result = await verifySite(property, method);
+        return ok({ ...result, ...(property !== resolved && { next: `Ownership is proven. In Search Console, add ${oneHost(resolved)} as a property of type Domain, if it is not in list_sites yet. "${resolved}" then reads from it.` }) });
       } catch (e) {
         return fail(e);
       }

@@ -1,5 +1,5 @@
 import { assertOnSite, gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
-import { readSiteJson, writeSiteJson, quotaUsedToday, addQuota } from "./cache.js";
+import { readSiteJson, writeSiteJson, quotaUsedToday, takeQuota } from "./cache.js";
 import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
 
 const COVERAGE_UA = "searchlight coverage crawler";
@@ -100,11 +100,10 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
 export async function inspectUrl(siteUrl: string, inspectionUrl: string, languageCode = "en-US") {
   assertOnSite(siteUrl, inspectionUrl);
   const property = await propertyFor(siteUrl);
-  if (quotaUsedToday(property) >= URL_INSPECTION_DAILY_QUOTA) {
+  const gsc = await gscClient();
+  if (!takeQuota(property, 1, URL_INSPECTION_DAILY_QUOTA)) {
     throw new Error(`Google allows ${URL_INSPECTION_DAILY_QUOTA} inspections a day for ${property}, and today's are used. Try again tomorrow.`);
   }
-  const gsc = await gscClient();
-  addQuota(property, 1);
   const res = await gsc.urlInspection.index.inspect({ requestBody: { siteUrl: property, inspectionUrl, languageCode } });
   return res.data.inspectionResult ?? {};
 }
@@ -192,7 +191,9 @@ export async function refreshCoverage(
   let errors = 0;
   const batchSize = 8;
   for (let i = 0; i < budget; i += batchSize) {
-    const batch = pending.slice(i, Math.min(i + batchSize, budget));
+    const wanted = pending.slice(i, Math.min(i + batchSize, budget));
+    const batch = wanted.slice(0, takeQuota(property, wanted.length, URL_INSPECTION_DAILY_QUOTA)); // attempts count, not answers
+    if (!batch.length) break; // used up by another run meanwhile
     const t0 = Date.now();
     const results = await Promise.all(
       batch.map((u) =>
@@ -209,7 +210,6 @@ export async function refreshCoverage(
         errors++;
       }
     }
-    addQuota(property, batch.length); // count attempts against the daily quota
     const elapsed = Date.now() - t0;
     if (i + batchSize < budget && elapsed < 1000) await sleep(1000 - elapsed); // stay under 600/min
   }
