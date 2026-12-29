@@ -6,7 +6,7 @@ import {
   type AnalyticsRow,
 } from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
-import { addSitemap, boundaryFor, loadCrawl } from "./crawl.js";
+import { addSitemap, boundaryFor, loadCrawl, type CrawlRecord } from "./crawl.js";
 import type { Steps } from "./platforms.js";
 import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
 import { normKey, robotsBlocks, sitesOn, type SiteShare } from "./util/web.js";
@@ -137,7 +137,8 @@ const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: str
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
+/** `behind` gets, per finding that rests on the crawl, every address it was read from: what a later comparison has to read again. */
+export async function diagnoseSite(siteUrl: string, behind: Record<string, string[]> = {}): Promise<Diagnosis> {
   const findings: Finding[] = [];
 
   // --- live checks: sitemap + robots reachability ---
@@ -207,7 +208,8 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   // robots × GSC — mismatches no single source can see. Degrades to a no-op when
   // crawl_site hasn't run, so diagnose_site is unchanged without a crawl.
   const inSite = boundaryFor(siteUrl);
-  const crawlRecs = Object.values(loadCrawl(siteUrl)).filter((r) => inSite(r.url));
+  const crawled = loadCrawl(siteUrl);
+  const crawlRecs = Object.values(crawled).filter((r) => inSite(r.url));
   const sitemapPages = new Set<string>();
   if (crawlRecs.length > 0) for (const u of readableSitemaps) await addSitemap(u, sitemapPages, inSite);
   const dates = lastDays(28);
@@ -261,6 +263,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
 
   if (crawlRecs.length > 0) {
     const byKey = new Map(crawlRecs.map((r) => [normKey(r.url), r]));
+    const read = (url: string) => (inSite(url) && crawled[url]) || byKey.get(normKey(url));
     const uniqSitemap = [...sitemapPages];
     const blockedByRobots = (url: string): boolean => {
       let host: string, path: string;
@@ -275,8 +278,9 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       return !!rules && robotsBlocks(path, rules.disallow, rules.allow);
     };
 
-    const noidxInSitemap = uniqSitemap.filter((u) => byKey.get(normKey(u))?.noindex);
+    const noidxInSitemap = uniqSitemap.filter((u) => read(u)?.noindex);
     if (noidxInSitemap.length) {
+      behind["reconcile:sitemap-noindex"] = noidxInSitemap;
       findings.push({
         id: "reconcile:sitemap-noindex",
         severity: "warning",
@@ -302,10 +306,11 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     }
 
     const sitemapNon200 = uniqSitemap.filter((u) => {
-      const r = byKey.get(normKey(u));
+      const r = read(u);
       return !!r && r.status >= 300;
     });
     if (sitemapNon200.length) {
+      behind["reconcile:sitemap-non200"] = sitemapNon200;
       findings.push({
         id: "reconcile:sitemap-non200",
         severity: "warning",
@@ -317,17 +322,13 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       });
     }
 
+    const canonicalTarget = (r: CrawlRecord) => (r.canonical && URL.canParse(r.canonical, r.finalUrl) ? read(new URL(r.canonical, r.finalUrl).href) : undefined);
     const canonBad = crawlRecs.filter((r) => {
-      if (!r.canonical) return false;
-      let target;
-      try {
-        target = byKey.get(normKey(new URL(r.canonical, r.finalUrl).href));
-      } catch {
-        return false;
-      }
+      const target = canonicalTarget(r);
       return !!target && normKey(target.url) !== normKey(r.url) && (target.noindex || target.status >= 400);
     });
     if (canonBad.length) {
+      behind["reconcile:canonical-nonindexable"] = canonBad.flatMap((r) => [r.url, canonicalTarget(r)!.url]);
       findings.push({
         id: "reconcile:canonical-nonindexable",
         severity: "warning",
@@ -341,10 +342,11 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
 
     const indexedBroken = Object.values(cov).filter((c) => {
       if (c.verdict !== "PASS") return false;
-      const r = byKey.get(normKey(c.url));
+      const r = read(c.url);
       return !!r && (r.status >= 400 || r.noindex);
     });
     if (indexedBroken.length) {
+      behind["reconcile:indexed-broken"] = indexedBroken.map((c) => c.url);
       findings.push({
         id: "reconcile:indexed-broken",
         severity: "critical",

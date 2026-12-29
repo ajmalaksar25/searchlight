@@ -245,8 +245,8 @@ For before and after: fix, run `crawl_site` with `reset: true`, then `site_audit
 for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. A page is only called
 fixed when the new crawl read it again without the problem, and only called new when the earlier one read it without. A
 broken link is fixed when every page that had it was read again and none has it. Whatever one of the crawls could not see
-(a blocked page, an image that gave no answer) is listed apart. If the two crawls read different pages, it says not to
-compare the grades.
+(a blocked page, a redirect to a page that gives an error, an image that gave no answer) is listed apart. An image that
+gave no answer in either crawl is left out. If the two crawls read different pages, it says not to compare the grades.
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
@@ -256,7 +256,8 @@ them by index status.
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
 freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
 what improved — which issues resolved, which are new, and how score and traffic moved. Finish a `crawl_site` first and
-the baseline also keeps that crawl, so the report can compare page by page, with the same proof as `site_audit`.
+the baseline also keeps that crawl, so the report can compare page by page, with the same proof as `site_audit`. An issue
+that is gone only because its pages could not be read is listed as unconfirmed, and the health scores are then not compared.
 
 **One site of a domain:** a domain property mixes every subdomain in one result. Write the site as
 `host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,
@@ -264,6 +265,8 @@ search numbers and baselines. `host:shop.example.com` does the same for a shop. 
 says so and names them. The daily limit on index checks is Google's, per property, so the sites of one domain share it.
 The Google numbers need a domain property (`sc-domain:`) in your Search Console; the crawl needs nothing. Google adds up
 one site of a domain page by page, so its impressions can differ a little from the totals of the whole property.
+`client_profile` and `work_log` belong to the client: `host:example.com` and `sc-domain:example.com` share them, while
+`host:shop.example.com` has its own. A report on one site leaves out work logged for a page of another.
 
 ---
 

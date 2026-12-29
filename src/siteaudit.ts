@@ -1,6 +1,6 @@
 import type { Finding, Severity } from "./diagnose.js";
 import { HEAVY_IMAGE_KB, latestCrawl, loadPreviousCrawl, type Crawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
-import { compareCrawls, isHtml, pageDifference, settled } from "./crawlcompare.js";
+import { compareCrawls, isHtml, landing, pageDifference, settled } from "./crawlcompare.js";
 import { hidesFromAi } from "./audit.js";
 import { boundaryFor, normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
@@ -63,7 +63,7 @@ export interface Rule {
   records: CrawlRecord[];
   /** Every address this crawl could judge by this rule. What is not in here says nothing about it, good or bad. */
   checked: CrawlRecord[];
-  /** The other addresses that make a page fail the rule, such as the page with the same title. */
+  /** The addresses that make a page fail the rule together, such as all pages with one title. One list per group. */
   partners?: (r: CrawlRecord) => string[];
   detail?: (r: CrawlRecord) => Record<string, unknown>;
 }
@@ -126,6 +126,11 @@ export function ruleChanges(siteUrl: string, before: Crawl, after: Crawl): RuleC
       ...(c.notCheckedBefore.length && { notCheckedBefore: c.notCheckedBefore.length }),
       ...(c.notRecrawled.length && { notRecrawled: c.notRecrawled.length }) }];
   });
+}
+
+/** The sites two crawls are about, also one that only the earlier crawl came across. Pages are counted in the later one. */
+export function sitesInBoth(siteUrl: string, before: Crawl, after: Crawl) {
+  return sitesOn(siteUrl, Object.values(after.records).filter(isHtml).map((r) => r.url), [...Object.keys(before.records), ...Object.keys(after.records)]);
 }
 
 function findRule(rules: Map<string, Rule>, rule: string): Rule {
@@ -197,6 +202,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     siteUrl,
     before: { crawledAt: previous.crawledAt, pages: before.audit.crawledPages, score: before.audit.score, grade: before.audit.grade },
     after: { crawledAt: latest.crawledAt, pages: after.audit.crawledPages, score: after.audit.score, grade: after.audit.grade },
+    ...sitesInBoth(siteUrl, previous, latest),
     note: notes.join(" ") || undefined,
   };
 
@@ -220,26 +226,32 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   return { ...head, rule, ...rows };
 }
 
+const canonicalOf = (r: CrawlRecord) => (r.canonical && URL.canParse(r.canonical, r.finalUrl) ? new URL(r.canonical, r.finalUrl).href : null);
+
+/** One record for all spellings of an address: a page, the one its canonical names. Never up to the order they were found in. */
+function onePerKey(records: CrawlRecord[]): Map<string, CrawlRecord> {
+  const rank = (r: CrawlRecord) => (isHtml(r) ? 0 : 2) + (canonicalOf(r) === r.url ? 0 : 1);
+  const best = new Map<string, CrawlRecord>();
+  for (const r of records) {
+    const known = best.get(normKey(r.url));
+    if (!known || rank(r) < rank(known) || (rank(r) === rank(known) && r.url < known.url)) best.set(normKey(r.url), r);
+  }
+  return best;
+}
+
 function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules: Map<string, Rule> } {
   const { records: cache, ...status } = crawl;
   const records = Object.values(cache);
   const inSite = boundaryFor(siteUrl);
 
   // --- internal-link graph (in-degree) ---
-  // A link to a URL that redirects should credit its target, else the target
-  // looks orphaned. Build a redirect map and resolve link keys through it.
-  const redirectMap = new Map<string, string>();
-  const byKey = new Map<string, CrawlRecord>();
-  for (const r of records) {
-    byKey.set(normKey(r.url), r);
-    if (r.redirectChain.length > 0) redirectMap.set(normKey(r.url), normKey(r.finalUrl));
-  }
+  const byKey = onePerKey(records);
+  const endOf = landing(cache);
   const inDegree = new Map<string, number>();
   let edges = 0;
   for (const r of records) {
     for (const link of r.internalLinks) {
-      const raw = normKey(link, r.finalUrl);
-      const k = redirectMap.get(raw) ?? raw;
+      const k = endOf(link);
       edges++;
       if (k !== normKey(r.url)) inDegree.set(k, (inDegree.get(k) ?? 0) + 1); // a self-link doesn't un-orphan a page
     }
@@ -291,11 +303,13 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   };
 
   // --- status inventory ---
-  const s4 = records.filter((r) => r.status >= 400 && r.status < 500);
-  const s5 = records.filter((r) => r.status >= 500);
+  // The end of a redirect has a record of its own, unless it lies outside this site: then only this address tells.
+  const statusOf = (r: CrawlRecord) => (r.finalStatus !== undefined && !inSite(r.finalUrl) ? r.finalStatus : r.status);
+  const s4 = records.filter((r) => statusOf(r) >= 400 && statusOf(r) < 500);
+  const s5 = records.filter((r) => statusOf(r) >= 500);
   const errs = records.filter((r) => r.status === 0);
-  add("critical", "status:4xx", s4, `${s4.length} page${s4.length > 1 ? "s" : ""} return a 4xx error`, "Linked pages that return 'not found' or similar can't be indexed and waste crawl budget — and users hit dead ends.", "Fix or remove the links to these URLs, or restore the pages so they return 200.", answered, { detail: (r) => ({ status: r.status }) });
-  add("critical", "status:5xx", s5, `${s5.length} page${s5.length > 1 ? "s" : ""} return a 5xx server error`, "Server errors make pages unreachable for Google and visitors — persistent 5xx can get pages dropped from the index.", "Investigate the server errors on these URLs and make them return 200.", answered, { detail: (r) => ({ status: r.status }) });
+  add("critical", "status:4xx", s4, `${s4.length} page${s4.length > 1 ? "s" : ""} return a 4xx error`, "Linked pages that return 'not found' or similar can't be indexed and waste crawl budget — and users hit dead ends.", "Fix or remove the links to these URLs, or restore the pages so they return 200.", answered, { detail: (r) => ({ status: statusOf(r) }) });
+  add("critical", "status:5xx", s5, `${s5.length} page${s5.length > 1 ? "s" : ""} return a 5xx server error`, "Server errors make pages unreachable for Google and visitors — persistent 5xx can get pages dropped from the index.", "Investigate the server errors on these URLs and make them return 200.", answered, { detail: (r) => ({ status: statusOf(r) }) });
   add("warning", "status:error", errs, `${errs.length} URL${errs.length > 1 ? "s" : ""} could not be fetched`, "These didn't respond at all (DNS/timeout/connection) during the crawl, so neither we nor Google could read them.", "Check these URLs load in a browser; if they're dead, remove the links pointing to them.", answered, { detail: (r) => ({ error: r.error }) });
 
   // --- redirects ---
@@ -319,15 +333,17 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   add("warning", "schema:invalid", invalidSchema, `${invalidSchema.length} page${invalidSchema.length > 1 ? "s have" : " has"} invalid structured data`, "Google silently ignores JSON-LD it can't parse, so these pages get zero rich-result benefit and you never see an error.", "Fix the JSON syntax in the structured-data scripts (validate with Google's Rich Results Test).", parsed, { detail: (r) => ({ invalidBlocks: r.schemaInvalid }) });
 
   // --- hreflang reciprocity (only when hreflang is used) ---
+  const alternate = (href: string) => cache[href] ?? byKey.get(normKey(href));
   const lacksReturn = (r: CrawlRecord, href: string) => {
-    const target = byKey.get(normKey(href));
-    if (!target || target.status !== 200 || !target.contentType?.includes("text/html") || normKey(target.url) === normKey(r.url)) return false;
+    const target = alternate(href);
+    if (!target || !isHtml(target) || normKey(target.url) === normKey(r.url)) return false;
     return !target.hreflang.some((back) => normKey(back.href) === normKey(r.url));
   };
-  // A language page of this site that was not read may or may not point back.
-  const hreflangKnown = parsed.filter((r) => r.hreflang.every((e) => !inSite(e.href) || settled(byKey.get(normKey(e.href)), cache, inSite)));
+  // A language page of this site that is gone or was not read does not point back, and does not show that all is well.
+  const opened = new Set(parsed);
+  const hreflangKnown = parsed.filter((r) => r.hreflang.every((e) => !inSite(e.href) || opened.has(alternate(e.href)!)));
   const nonReciprocal = records.filter((r) => r.status === 200 && r.hreflang.some((e) => lacksReturn(r, e.href)));
-  add("warning", "hreflang:non-reciprocal", nonReciprocal, `${nonReciprocal.length} page${nonReciprocal.length > 1 ? "s have" : " has"} a non-reciprocal hreflang link`, "hreflang must be mutual: if page A points to B as a language alternate, B must point back to A. One-way hreflang is ignored by Google, so your international pages don't get connected.", "Add the return hreflang link on each target page (every alternate should list all the others, including itself).", hreflangKnown, { partners: (r) => r.hreflang.filter((e) => lacksReturn(r, e.href)).map((e) => byKey.get(normKey(e.href))!.url), detail: (r) => ({ noReturnLinkFrom: r.hreflang.filter((e) => lacksReturn(r, e.href)).map((e) => e.href) }) });
+  add("warning", "hreflang:non-reciprocal", nonReciprocal, `${nonReciprocal.length} page${nonReciprocal.length > 1 ? "s have" : " has"} a non-reciprocal hreflang link`, "hreflang must be mutual: if page A points to B as a language alternate, B must point back to A. One-way hreflang is ignored by Google, so your international pages don't get connected.", "Add the return hreflang link on each target page (every alternate should list all the others, including itself).", hreflangKnown, { detail: (r) => ({ noReturnLinkFrom: r.hreflang.filter((e) => lacksReturn(r, e.href)).map((e) => e.href) }) });
 
   // --- canonical health ---
   const missingCanon = html200.filter((r) => !r.canonical);
@@ -353,10 +369,9 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     } catch {
       continue;
     }
-    if (normKey(canon.href) === normKey(self.href)) continue; // agrees (ignoring trailing slash/case)
-    if (canon.host.toLowerCase() !== self.host.toLowerCase() || canon.protocol !== self.protocol) {
+    if (canon.host !== self.host || canon.protocol !== self.protocol) {
       hostProtoMismatch.push(r);
-    } else if (canon.pathname.replace(/\/$/, "") === self.pathname.replace(/\/$/, "")) {
+    } else if (canon.pathname !== self.pathname && canon.search === self.search && normKey(canon.href) === normKey(self.href)) {
       slashMismatch.push(r); // same path, differs only by trailing slash
     }
   }
@@ -370,8 +385,9 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     const k = normKey(r.url);
     (byNorm.get(k) ?? byNorm.set(k, []).get(k)!).push(r);
   }
-  const variantDups = [...byNorm.values()].filter((a) => a.length >= 2).flat();
-  add("warning", "dup:url-variants", variantDups, `${variantDups.length} URLs are duplicate variants of another page`, "The same page is reachable at more than one URL (trailing-slash or case variants). Google splits ranking signals across them unless one canonical wins.", "Pick one URL form, 301 the variants to it, and make canonicals agree.", parsed, { partners: (r) => byNorm.get(normKey(r.url))!.filter((o) => o !== r).map((o) => o.url), detail: (r) => ({ variants: byNorm.get(normKey(r.url))!.filter((o) => o !== r).map((o) => o.url) }) });
+  const variants = new Map([...byNorm].filter(([, a]) => a.length >= 2).map(([k, a]) => [k, a.map((r) => r.url)]));
+  const variantDups = [...variants.values()].flat().map((url) => cache[url]);
+  add("warning", "dup:url-variants", variantDups, `${variantDups.length} URLs are duplicate variants of another page`, "The same page is reachable at more than one URL (trailing-slash or case variants). Google splits ranking signals across them unless one canonical wins.", "Pick one URL form, 301 the variants to it, and make canonicals agree.", parsed, { partners: (r) => variants.get(normKey(r.url))!, detail: (r) => ({ variants: variants.get(normKey(r.url))!.filter((url) => url !== r.url) }) });
 
   // --- URL-parameter duplication ---
   const byPath = new Map<string, Set<string>>();
@@ -385,9 +401,10 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
       /* skip */
     }
   }
-  const paramPaths = [...byPath.entries()].filter(([, s]) => s.size >= 2);
-  const paramPages = paramPaths.flatMap(([, s]) => [...s].map((u) => cache[u]));
-  add("info", "dup:url-params", paramPages, `${paramPaths.length} path${paramPaths.length > 1 ? "s have" : " has"} multiple URL-parameter variants`, "The same page crawled under different query strings can create near-duplicate URLs — wasting crawl budget and splitting signals.", "Canonicalize parameterized URLs to the clean version, or handle parameters consistently (consistent order, drop tracking params).", parsed, { partners: (r) => [...byPath.get(new URL(r.url).origin + new URL(r.url).pathname)!].filter((u) => u !== r.url), urls: paramPaths.map(([p]) => p), detail: (r) => ({ path: new URL(r.url).pathname }) });
+  const paramPaths = [...byPath].filter(([, s]) => s.size >= 2).map(([p, s]): [string, string[]] => [p, [...s]]);
+  const paramGroup = new Map(paramPaths);
+  const paramPages = paramPaths.flatMap(([, urls]) => urls.map((u) => cache[u]));
+  add("info", "dup:url-params", paramPages, `${paramPaths.length} path${paramPaths.length > 1 ? "s have" : " has"} multiple URL-parameter variants`, "The same page crawled under different query strings can create near-duplicate URLs — wasting crawl budget and splitting signals.", "Canonicalize parameterized URLs to the clean version, or handle parameters consistently (consistent order, drop tracking params).", parsed, { partners: (r) => paramGroup.get(new URL(r.url).origin + new URL(r.url).pathname)!, urls: paramPaths.map(([p]) => p), detail: (r) => ({ path: new URL(r.url).pathname }) });
 
   // --- on-page: only pages Google would index under this address ---
   const htmlByKey = new Map(html200.map((r) => [normKey(r.url), r]));
@@ -405,7 +422,7 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     }
   };
   // one record per page: slash/case variants are reported by dup:url-variants
-  const onPage = [...new Map(html200.filter((r) => !r.noindex && !canonicalElsewhere(r)).map((r) => [normKey(r.url), r])).values()];
+  const onPage = [...onePerKey(html200.filter((r) => !r.noindex && !canonicalElsewhere(r))).values()];
   const sharing = (text: (r: CrawlRecord) => string | null | undefined) => {
     const groups = new Map<string, CrawlRecord[]>();
     for (const r of onPage) {
@@ -414,8 +431,11 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
       (groups.get(t) ?? groups.set(t, []).get(t)!).push(r);
     }
     const shared = [...groups.values()].filter((a) => a.length >= 2);
-    const groupOf = new Map(shared.flatMap((group) => group.map((r) => [r, group] as const)));
-    return { pages: shared.flat(), partners: (r: CrawlRecord) => groupOf.get(r)!.filter((o) => o !== r).map((o) => o.url) }; // each group stays together
+    const groupOf = new Map(shared.flatMap((group) => {
+      const urls = group.map((r) => r.url);
+      return group.map((r) => [r, urls] as const);
+    }));
+    return { pages: shared.flat(), partners: (r: CrawlRecord) => groupOf.get(r)! }; // each group stays together
   };
   // A page hidden from Google, or whose canonical names another, is not judged: that is not the same as being fine.
   const judged = onPage.filter((r) => r.metaDescription !== undefined);

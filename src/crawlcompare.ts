@@ -31,41 +31,60 @@ const IMAGE_RULES: Record<string, { on: (r: CrawlRecord) => string[] | undefined
 
 export const isHtml = (r: CrawlRecord): boolean => r.status === 200 && (r.contentType ?? "").includes("text/html");
 const redirects = (r: CrawlRecord) => r.redirectChain.length > 0;
-const isGone = (r: CrawlRecord) => r.status === 404 || r.status === 410;
+const isGone = (status: number) => status === 404 || status === 410;
+const answers = (status: number) => (status >= 200 && status < 300) || isGone(status);
 
-/** Whether the crawl got to the bottom of an address: it answered, is gone for good, or leads somewhere that was read too. */
+/** Whether the crawl got to the bottom of an address: it answered, is gone for good, or leads to a page that did. */
 export function settled(r: CrawlRecord | undefined, records: Crawl["records"], inSite: (u: string) => boolean): boolean {
   if (!r || r.error || r.redirectLoop) return false;
-  if (!redirects(r)) return (r.status >= 200 && r.status < 300) || isGone(r);
+  if (!redirects(r)) return answers(r.status);
   if (r.finalUrl === r.url) return false; // a redirect without a target
-  return !inSite(r.finalUrl) || (records[r.finalUrl]?.status ?? 0) > 0;
+  if (!inSite(r.finalUrl)) return r.finalStatus === undefined || answers(r.finalStatus);
+  const target = records[r.finalUrl];
+  return !!target && !target.error && !redirects(target) && answers(target.status);
+}
+
+/**
+ * The page a link ends on, as a key for all its spellings. A link to a redirect credits its target, or that would look
+ * orphaned. What the exact address did comes first: /a/ can be a page while /a redirects somewhere else.
+ */
+export function landing(records: Crawl["records"]): (link: string) => string {
+  const leads = new Map(Object.values(records).filter(redirects).map((r) => [normKey(r.url), normKey(r.finalUrl)]));
+  return (link) => {
+    const exact = records[link];
+    return exact ? normKey(exact.finalUrl) : (leads.get(normKey(link)) ?? normKey(link));
+  };
 }
 
 /** An address without protocol and www. A site that moves between those keeps its pages. */
 const place = (url: string) => url.replace(/^https?:\/\/(www\.)?/i, "");
 
-/** Pages read by only one of the two crawls. */
+/** How many pages only one of the two crawls read. An address served with and without www is two pages. */
 export function pageDifference(before: Crawl, after: Crawl): { onlyBefore: number; onlyNow: number } {
-  const pages = ({ records }: Crawl) => new Set(Object.values(records).filter(isHtml).map((r) => place(normKey(r.url))));
-  const [was, now] = [pages(before), pages(after)];
-  return { onlyBefore: [...was].filter((p) => !now.has(p)).length, onlyNow: [...now].filter((p) => !was.has(p)).length };
+  const difference = new Map<string, number>();
+  const count = ({ records }: Crawl, step: number) => {
+    for (const r of Object.values(records)) if (isHtml(r)) difference.set(place(normKey(r.url)), (difference.get(place(normKey(r.url))) ?? 0) + step);
+  };
+  count(before, -1);
+  count(after, 1);
+  const n = [...difference.values()];
+  return { onlyBefore: -n.reduce((sum, d) => sum + Math.min(d, 0), 0), onlyNow: n.reduce((sum, d) => sum + Math.max(d, 0), 0) };
 }
 
 class Side {
   readonly records: Crawl["records"];
   private readonly sets = new Map<string, { bad: Set<CrawlRecord>; checked: Set<CrawlRecord> }>();
-  private readonly byKey = new Map<string, CrawlRecord[]>();
-  private readonly byPlace = new Map<string, CrawlRecord[]>();
   private readonly leadingTo = new Map<string, CrawlRecord[]>();
+  private readonly unreadIn = new Map<string[], string[]>();
+  private linked?: Map<string, { page: string; link: string }[]>;
 
   constructor(readonly audited: Audited, private readonly inSite: (u: string) => boolean) {
     this.records = audited.crawl.records;
-    const push = (map: Map<string, CrawlRecord[]>, key: string, r: CrawlRecord) => (map.get(key) ?? map.set(key, []).get(key)!).push(r);
     for (const r of Object.values(this.records)) {
-      push(this.byKey, normKey(r.url), r);
-      push(this.byPlace, place(r.url), r);
       // Every stop of a redirect is in use, also one that was only passed through.
-      for (const url of new Set([...r.internalLinks, ...r.redirectChain.map((h) => h.url), ...(redirects(r) ? [r.finalUrl] : [])])) if (url !== r.url) push(this.leadingTo, url, r);
+      for (const url of new Set([...r.internalLinks, ...r.redirectChain.map((h) => h.url), ...(redirects(r) ? [r.finalUrl] : [])])) {
+        if (url !== r.url) (this.leadingTo.get(url) ?? this.leadingTo.set(url, []).get(url)!).push(r);
+      }
     }
   }
 
@@ -73,10 +92,36 @@ class Side {
     const { records, checked } = this.audited.rules.get(id)!;
     return this.sets.get(id) ?? this.sets.set(id, { bad: new Set(records), checked: new Set(checked) }).get(id)!;
   }
-  spellings = (url: string) => this.byKey.get(normKey(url)) ?? [];
-  twins = (url: string) => (this.byPlace.get(place(url)) ?? []).filter((r) => r.url !== url);
   sources = (url: string) => this.leadingTo.get(url) ?? [];
   settled = (url: string) => settled(this.records[url], this.records, this.inSite);
+
+  /** The same address with or without www, when this crawl saw the home page of its host lead there: the site moved. */
+  movedTo(url: string): string | undefined {
+    const { origin } = new URL(url);
+    const home = this.records[`${origin}/`];
+    if (!home || !redirects(home)) return undefined;
+    const to = new URL(home.finalUrl).origin;
+    return to !== origin && place(to) === place(origin) ? to + url.slice(origin.length) : undefined;
+  }
+
+  /** The addresses of a group that this crawl did not get to the bottom of. Kept, as a whole site can share one title. */
+  unread(group: string[]): string[] {
+    return this.unreadIn.get(group) ?? this.unreadIn.set(group, group.filter((url) => !this.settled(url))).get(group)!;
+  }
+
+  /** The links that keep a page from being an orphan, counted as site_audit does: any spelling, also through a redirect. */
+  linksTo(url: string): { page: string; link: string }[] {
+    if (!this.linked) {
+      this.linked = new Map();
+      const endOf = landing(this.records);
+      for (const r of Object.values(this.records)) for (const link of r.internalLinks) {
+        const to = endOf(link);
+        if (to !== normKey(r.url)) (this.linked.get(to) ?? this.linked.set(to, []).get(to)!).push({ page: r.url, link });
+      }
+    }
+    return this.linked.get(normKey(url)) ?? [];
+  }
+
   unknownImages(id: string, r: CrawlRecord): string[] | undefined {
     const { on, known } = IMAGE_RULES[id];
     return on(r)?.filter((url) => !known(this.audited.crawl.images?.[url]));
@@ -98,36 +143,36 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
    * gone, one of them to say a link was added.
    */
   const leftOut = (url: string, here: Side, there: Side): boolean => {
-    if (!there.audited.crawl.done || there.records[url] || there.sources(url).length) return false;
+    const names = [url, there.movedTo(url)].filter((u) => u !== undefined);
+    if (!there.audited.crawl.done || names.some((u) => there.records[u] || there.sources(u).length)) return false;
     const sources = here.sources(url);
     return there === now
       ? sources.length > 0 && sources.every((s) => there.settled(s.url))
-      : sources.some((s) => there.settled(s.url) && !isGone(there.records[s.url]));
+      : sources.some((s) => there.settled(s.url) && !isGone(there.records[s.url].status));
   };
 
-  /** What `there` says about a page that has the problem in `here`. */
+  /**
+   * What `there` says about a page that has the problem in `here`. Only the address itself can answer, the page it now
+   * redirects to, or its twin on the host the whole site moved to. Another address with the same path proves nothing.
+   */
   const ask = (id: string, r: CrawlRecord, here: Side, there: Side): Answer => {
     const { bad, checked } = there.rule(id);
-    const aboutTheAddress = /^(status|redirect):/.test(id);
     const exact = there.records[r.url];
-    // Stands in for this page only when the other crawl did not have it as a page of its own already.
-    const free = (t: CrawlRecord) => !here.records[t.url] || redirects(here.records[t.url]);
+    if (exact && bad.has(exact)) return { is: "bad", as: exact };
+    if (id.startsWith("redirect:")) return exact ? (checked.has(exact) ? CLEAR : UNKNOWN) : leftOut(r.url, here, there) ? CLEAR : UNKNOWN;
 
-    if (id.startsWith("redirect:")) return !exact ? (leftOut(r.url, here, there) ? CLEAR : UNKNOWN) : bad.has(exact) ? { is: "bad", as: exact } : checked.has(exact) ? CLEAR : UNKNOWN;
-
-    if (exact && redirects(exact)) {
-      if (!there.settled(r.url)) return UNKNOWN;
-      const target = there.records[exact.finalUrl];
-      if (!target) return CLEAR; // it left the site
-      if (bad.has(target) && (aboutTheAddress || free(target))) return { is: "bad", as: target };
-      return bad.has(target) || checked.has(target) ? evidence(id, r, target, here, there) : UNKNOWN;
-    }
-    const twins = there.twins(r.url).filter(free);
-    // /a and /a/ are judged as one page by most rules, so the answer about a page that was read can stand under the other.
-    const seen = (aboutTheAddress ? [exact ?? twins.find((t) => bad.has(t)) ?? twins[0]] : [exact, ...(exact && isHtml(exact) ? there.spellings(r.url) : []), ...twins])
-      .find((c) => c && (bad.has(c) || checked.has(c)));
-    if (!seen) return !exact && (aboutTheAddress || id.startsWith("dup:url-")) && leftOut(r.url, here, there) ? CLEAR : UNKNOWN;
-    return bad.has(seen) ? { is: "bad", as: seen } : evidence(id, r, seen, here, there);
+    const aboutTheAddress = id.startsWith("status:");
+    const found = exact ?? (there.sources(r.url).length ? undefined : there.records[there.movedTo(r.url) ?? ""]);
+    if (!found) return aboutTheAddress && leftOut(r.url, here, there) ? CLEAR : UNKNOWN;
+    const page = redirects(found) && !bad.has(found) ? there.records[found.finalUrl] : found;
+    // Another address stands in for this page only when the other crawl did not have it as a page of its own already.
+    const free = !page || page === exact || !here.records[page.url] || !isHtml(here.records[page.url]);
+    if (page && bad.has(page) && (aboutTheAddress || free)) return { is: "bad", as: page };
+    if (page === found) return free && checked.has(page) ? evidence(id, r, page, here, there) : UNKNOWN;
+    if (!there.settled(found.url)) return UNKNOWN;
+    // It left the site. The page is gone from here, but whether the address works is only known when it was opened.
+    if (!page) return !aboutTheAddress || (found.finalStatus !== undefined && !isGone(found.finalStatus)) ? CLEAR : UNKNOWN;
+    return bad.has(page) || checked.has(page) ? evidence(id, r, page, here, there) : UNKNOWN;
   };
 
   /** The page was read without the problem. Is that enough, or does the rule also depend on an image or another page? */
@@ -138,8 +183,17 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
       const silent = there.unknownImages(id, seen);
       if (!silent || silent.some((url) => !silentHere.has(url))) return UNKNOWN;
     }
-    const partners = here.audited.rules.get(id)!.partners?.(r) ?? [];
-    return partners.every((url) => there.settled(url) || leftOut(url, here, there)) ? CLEAR : UNKNOWN;
+    if (id === "links:orphan") {
+      // A link counts as added or removed when the other crawl read the page it is on, and every step from there. For an
+      // added one, that crawl may also have had no link to the page it is on.
+      const steps = (by: Side, link: string) => (by.records[link] ? by.settled(link) : !by.sources(link).length);
+      const proven = there === now
+        ? now.linksTo(seen.url).some(({ page, link }) => (now.records[link] || normKey(link) === normKey(seen.url)) && (was.settled(page) || leftOut(page, now, was)) && steps(was, link))
+        : was.linksTo(seen.url).every(({ page, link }) => now.settled(page) && steps(now, link));
+      return proven ? CLEAR : UNKNOWN;
+    }
+    const group = here.audited.rules.get(id)!.partners?.(r);
+    return !group || there.unread(group).every((url) => url === r.url) ? CLEAR : UNKNOWN;
   };
 
   return (id) => {
@@ -152,10 +206,16 @@ export function compareCrawls(siteUrl: string, before: Audited, after: Audited):
     }
     for (const r of now.rule(id).bad) {
       const answer = open.has(r) ? null : ask(id, r, now, was);
-      // Without links to it any more, or only because the page that has the link could not be read this time?
-      const lostSight = id === "links:orphan" && was.sources(r.url).some((s) => !now.settled(s.url));
-      changes[!answer || answer.is === "bad" ? "stillOpen" : answer.is === "clear" && !lostSight ? "new" : "notCheckedBefore"].push(r);
+      changes[!answer || answer.is === "bad" ? "stillOpen" : answer.is === "clear" ? "new" : "notCheckedBefore"].push(r);
     }
     return changes;
   };
+}
+
+/** Whether a crawl got to the bottom of an address, in any spelling. */
+export function readBy(siteUrl: string, { records }: Crawl): (url: string) => boolean {
+  const inSite = boundaryFor(siteUrl);
+  const byKey = new Map<string, CrawlRecord[]>();
+  for (const r of Object.values(records)) (byKey.get(normKey(r.url)) ?? byKey.set(normKey(r.url), []).get(normKey(r.url))!).push(r);
+  return (url) => (records[url] ? [records[url]] : (byKey.get(normKey(url)) ?? [])).some((r) => settled(r, records, inSite));
 }

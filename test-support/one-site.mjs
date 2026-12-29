@@ -12,7 +12,7 @@ const { captureSnapshot, diffSnapshots } = await import("../dist/snapshot.js");
 
 const handlers = {};
 const ctx = new ToolContext(); // one session, as in the server
-for (const file of ["sitemaps", "inspection", "setup", "ga", "snapshot", "sites"]) {
+for (const file of ["sitemaps", "inspection", "setup", "ga", "snapshot", "sites", "coverage"]) {
   (await import(`../dist/tools/${file}.js`)).register({ registerTool: (name, _, handler) => (handlers[name] = handler) }, ctx);
 }
 export const call = async (name, args) => {

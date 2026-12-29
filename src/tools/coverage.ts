@@ -59,7 +59,8 @@ export const register: ToolModule = (server, ctx) => {
           cache: {
             candidatesRefreshedAt: meta.lastCandidateRefresh ?? null,
             lastInspectRefresh: meta.lastInspectRefresh ?? null,
-            quotaUsedToday: quotaUsedToday(await propertyFor(resolved).catch(() => resolved)),
+            // Counted per property. Null when Google could not say which one that is: not known is not the same as none.
+            quotaUsedToday: await propertyFor(resolved).then(quotaUsedToday, () => null),
             quotaPerDay: URL_INSPECTION_DAILY_QUOTA,
           },
           note:

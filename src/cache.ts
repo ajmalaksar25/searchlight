@@ -31,14 +31,42 @@ export function quotaUsedToday(siteUrl: string): number {
   return q[todayUTC()] ?? 0;
 }
 
+const LEFT_BEHIND_MS = 5000; // by a copy that was stopped halfway
+
+/** Do something no other running copy of Searchlight may do at the same moment. It must be quick. */
+function alone<T>(siteUrl: string, name: string, work: () => T): T {
+  const lock = path.join(siteDir(siteUrl), `${name}.lock`);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (e) {
+      // Windows says EPERM while another copy is just removing it.
+      if (!["EEXIST", "EPERM"].includes((e as NodeJS.ErrnoException).code ?? "") || !fs.existsSync(path.dirname(lock))) throw e;
+      const since = fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+      if (since && Date.now() - since > LEFT_BEHIND_MS) fs.rmSync(lock, { recursive: true, force: true });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 /**
  * Take up to `n` URL Inspection calls from today's per-property quota, before making them, and say how many there were
- * left to take. Checking and taking is one step, so calls that run side by side cannot use the same one.
+ * left to take. Checking and taking is one step, so calls that run side by side, also in two running copies,
+ * cannot use the same one.
  */
 export function takeQuota(siteUrl: string, n: number, limit: number): number {
-  const granted = Math.max(0, Math.min(n, limit - quotaUsedToday(siteUrl)));
-  if (granted) addQuota(siteUrl, granted);
-  return granted;
+  return alone(siteUrl, "quota", () => {
+    const granted = Math.max(0, Math.min(n, limit - quotaUsedToday(siteUrl)));
+    if (granted) addQuota(siteUrl, granted);
+    return granted;
+  });
 }
 
 /** Record `n` URL Inspection calls against today's per-property quota. */

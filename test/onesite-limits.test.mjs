@@ -178,7 +178,7 @@ test("other pages in the same number are not progress; the same pages under www 
   assert.deepEqual(other.pageChecks.improved, []);
   assert.match(other.pageChecks.note, /1 only in the later one, 1 only in the earlier one/);
   assert.doesNotMatch(other.headline, /page check/);
-  const moved = await compare({ "https://www.swap.test/": '<title>H</title><a href="/a">a</a>', "https://www.swap.test/a": "<title>A</title>" });
+  const moved = await compare({ "https://swap.test/": { status: 301, headers: { location: "https://www.swap.test/" } }, "https://www.swap.test/": '<title>H</title><a href="/a">a</a>', "https://www.swap.test/a": "<title>A</title>" });
   assert.ok(moved.pageChecks.improved.some((r) => r.rule === "title:missing"));
 });
 
@@ -247,6 +247,13 @@ test("a neighbour's Analytics tag is never offered for this site", async () => {
   assert.equal((await call("ga_measurement_id", { propertyId: "7" })).measurementId, "G-MAIN", "the active site picks its stream");
   await call("use_site", { site: "host:elsewhere.test" });
   assert.equal((await call("ga_measurement_id", { propertyId: "7" })).found, false);
+  await call("use_site", { site: "host:parent.test" });
+  streams = [["https://shop.parent.test", "G-SHOP"]];
+  assert.equal((await call("ga_measurement_id", { propertyId: "7" })).found, false, "a lone stream of a neighbour, with a site chosen");
+  streams = [["https://parent.test/shop/", "G-SHOP"]];
+  assert.equal((await call("ga_measurement_id", { siteUrl: "https://parent.test/blog/", propertyId: "7" })).found, false, "another folder");
+  streams = [...streams, ["https://parent.test", "G-ALL"]];
+  assert.equal((await call("ga_measurement_id", { siteUrl: "https://parent.test/blog/", propertyId: "7" })).measurementId, "G-ALL");
 });
 
 test("inspections side by side cannot pass the shared quota", async () => {

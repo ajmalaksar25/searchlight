@@ -149,8 +149,8 @@ export const register: ToolModule = (server, ctx) => {
         }
         const own = site ? streamFor(streams, site) : undefined;
         // Someone else's tag on this site would send its visits to the wrong place. A lone stream of a property that was
-        // asked for by number, without a site, can only be the one that is meant.
-        const stream = own ?? (!siteUrl && streams.length === 1 ? streams[0] : undefined);
+        // asked for by number, with no site known, can only be the one that is meant.
+        const stream = own ?? (!site && streams.length === 1 ? streams[0] : undefined);
         if (!stream) {
           return ok({
             propertyId: resolvedPropertyId,

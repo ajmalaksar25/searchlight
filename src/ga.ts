@@ -114,10 +114,12 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
 
 const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
 
-/** The stream that belongs to a site by its address (www or not), the one of its own folder first. */
+/** The stream that belongs to a site by its address (www or not): of its own folder, or else of the folder around it. */
 export function streamFor(streams: MeasurementStream[], siteUrl: string): MeasurementStream | undefined {
   const onHost = streams.filter((s) => URL.canParse(s.defaultUri) && hostOf(s.defaultUri) === hostOf(siteUrl));
-  return onHost.find((s) => pathOf(s.defaultUri) === (siteDomainName(siteUrl) ? "" : pathOf(siteUrl))) ?? onHost[0];
+  const folder = siteDomainName(siteUrl) ? "" : pathOf(siteUrl);
+  const around = onHost.filter((s) => `${folder}/`.startsWith(`${pathOf(s.defaultUri)}/`)).sort((a, b) => pathOf(b.defaultUri).length - pathOf(a.defaultUri).length);
+  return around[0] ?? (!folder && onHost.length === 1 ? onHost[0] : undefined);
 }
 
 /** Whether a property measures a site. A domain takes in its subdomains; one host does not. */

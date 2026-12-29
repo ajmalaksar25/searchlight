@@ -1,4 +1,4 @@
-import { siteName } from "./util/web.js";
+import { boundaryFor, oneHost, siteName } from "./util/web.js";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 
 /**
@@ -23,7 +23,10 @@ export interface WorkEntry {
   url?: string;
 }
 
-/** One client whichever way the site is written: sc-domain:a.com, host:a.com, https://a.com/ and https://www.a.com/ are the same. */
+/**
+ * One client whichever way the site is written: sc-domain:a.com, host:a.com, https://a.com/ and https://www.a.com/ are the
+ * same business. Its shop on shop.a.com can be a client of its own: host:shop.a.com.
+ */
 function clientKey(siteUrl: string): string {
   const address = siteUrl.replace(/^sc-domain:|^host:|^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "");
   const [host, ...path] = address.split("/");
@@ -62,7 +65,11 @@ export function removeWork(siteUrl: string, entry: Pick<WorkEntry, "date" | "wha
   return kept;
 }
 
-export const workDuring = (siteUrl: string, start: string, end: string) => loadWork(siteUrl).filter((e) => e.date >= start && e.date <= end);
+/** The work done in a period. A report on one site leaves out what was done to a page of its neighbour. */
+export function workDuring(siteUrl: string, start: string, end: string): WorkEntry[] {
+  const inSite = boundaryFor(siteUrl);
+  return loadWork(siteUrl).filter((e) => e.date >= start && e.date <= end && (!e.url || !oneHost(siteUrl) || inSite(e.url)));
+}
 
 const squash = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
 

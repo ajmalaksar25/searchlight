@@ -40,6 +40,7 @@ export interface CrawlRecord {
   url: string; // the URL we requested (graph key)
   status: number; // final status (0 = fetch error)
   finalUrl: string; // where it ended after redirects
+  finalStatus?: number; // of a redirect: what the address at the end answered, when it was asked
   redirectChain: RedirectHop[]; // hops before the final response ([] = direct)
   redirectLoop: boolean;
   contentType: string | null;
@@ -99,7 +100,7 @@ interface CrawlState {
 interface ImageAnswer {
   status: number; // 0 = not known
   kb?: number;
-  html?: boolean; // a page instead of a picture
+  html?: boolean; // a page or other text instead of a picture
   empty?: true; // a file of 0 bytes
   noAnswer?: true; // asked, but it did not answer in time; otherwise a status of 0 means we may not ask
 }
@@ -183,10 +184,15 @@ function isDisallowed(url: string, robots: RobotsMap): boolean {
 
 /** Fetch an origin's robots.txt, remember its rules, and return its sitemaps. Throws if unreadable. */
 async function loadRobots(origin: string, robots: RobotsMap, budget?: AbortSignal): Promise<string[]> {
-  robots[origin] = { disallow: [], allow: [] };
-  const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA, budget));
-  robots[origin] = { disallow, allow };
-  return sitemaps;
+  try {
+    const { disallow, allow, sitemaps } = parseRobots(await fetchText(origin + "/robots.txt", UA, budget));
+    robots[origin] = { disallow, allow };
+    return sitemaps;
+  } catch (e) {
+    // Version 0.3 kept the rules by host. A crawl it left half done must not lose them to one failed request.
+    if (!budget?.aborted) robots[origin] = robots[new URL(origin).host] ?? { disallow: [], allow: [] };
+    throw e;
+  }
 }
 
 async function readSitemap(url: string, budget?: AbortSignal): Promise<Sitemap> {
@@ -210,6 +216,7 @@ export async function addSitemap(sitemapUrl: string, into: Set<string>, inSite: 
 
 interface FetchResult {
   status: number;
+  landed?: number; // the status at the end, when that address was asked
   finalUrl: string;
   chain: RedirectHop[];
   loop: boolean;
@@ -224,9 +231,9 @@ const bareHost = (url: string) => hostOf(url)?.replace(/^www\./, "");
 
 /**
  * Fetch a URL following redirects MANUALLY so the full hop chain is captured.
- * A hop that leaves the site is recorded, not requested.
+ * A hop that leaves the site, or that robots.txt keeps us out of, is recorded, not requested.
  */
-async function fetchFollowing(url: string, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<FetchResult> {
+async function fetchFollowing(url: string, inSite: (u: string) => boolean, mayRead: (u: string) => Promise<boolean>, budget?: AbortSignal): Promise<FetchResult> {
   const chain: RedirectHop[] = [];
   let current = url;
   const failed = (e: unknown): FetchResult => ({
@@ -268,6 +275,7 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, budge
       if (!inSite(next) && (bareHost(next) !== bareHost(url) || !inSite(sameHost.href))) {
         return { status, finalUrl: next, chain, loop: false, contentType, xRobotsTag, body: "" };
       }
+      if (!(await mayRead(next))) return { status, finalUrl: next, chain, loop: false, contentType, xRobotsTag, body: "" };
       current = next;
       continue;
     }
@@ -279,7 +287,7 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, budge
     } catch (e) {
       return failed(e);
     }
-    return { status, finalUrl: current, chain, loop: false, contentType, xRobotsTag, body };
+    return { status, landed: status, finalUrl: current, chain, loop: false, contentType, xRobotsTag, body };
   }
   // exhausted MAX_REDIRECT_HOPS without a cycle: a long unresolved chain, not a loop
   return { status: 0, finalUrl: current, chain, loop: false, contentType: null, xRobotsTag: null, body: "" };
@@ -343,18 +351,26 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
     }
     return !isDisallowed(url, state.robots);
   };
-  /** The status, type and size of an image, from the headers alone. */
+  /** The status, type and size of an image, from the headers. Only when those name no size, whether there is anything in it. */
   const ask = async (url: string): Promise<ImageAnswer> => {
     const res = await askFor(url, allowed, budget);
     if (!res) return { status: 0 };
-    await res.body?.cancel();
     const length = res.headers.get("content-length");
     const bytes = Number(length);
+    let empty = length?.trim() === "0";
+    if (res.status === 200 && length === null) {
+      const reader = res.body?.getReader();
+      let first = await reader?.read();
+      while (first && !first.done && !first.value.length) first = await reader!.read();
+      empty = first?.done ?? true;
+      await reader?.cancel();
+    } else await res.body?.cancel();
+    const type = res.headers.get("content-type");
     return {
       status: res.status,
       ...(bytes > 0 && { kb: Math.round(bytes / 1024) }),
-      ...(length?.trim() === "0" && { empty: true as const }),
-      ...(res.headers.get("content-type")?.includes("text/html") && { html: true }),
+      ...(empty && { empty: true as const }),
+      ...(type && /^\s*(text\/|application\/(json|xhtml|xml))/i.test(type) && { html: true }),
     };
   };
 
@@ -394,6 +410,7 @@ function analyze(
     // is enqueued and crawled separately. Prevents double-counting the target.
     status: redirected ? fr.chain[0].status : fr.status,
     finalUrl: fr.finalUrl,
+    ...(redirected && fr.landed !== undefined && { finalStatus: fr.landed }),
     redirectChain: fr.chain,
     redirectLoop: fr.loop,
     contentType: fr.contentType,
@@ -581,21 +598,26 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   let errors = 0;
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
+  const { robots } = state;
+  const asking = new Map<string, Promise<unknown>>(); // one request for robots.txt, however many pages wait for it
+  const mayRead = async (url: string): Promise<boolean> => {
+    const origin = originOf(url);
+    if (origin && !robots[origin]) {
+      if (!asking.has(origin)) asking.set(origin, loadRobots(origin, robots, budget).catch(() => {}));
+      await asking.get(origin);
+    }
+    return !isDisallowed(url, robots);
+  };
+
   while (!budget?.aborted && state.frontier.length > 0 && crawledThisRun < maxPages && total < CRAWL_CAP) {
     const batch: Queued[] = [];
     const batchSize = Math.min(CONCURRENCY, maxPages - crawledThisRun, CRAWL_CAP - total);
     while (state.frontier.length && batch.length < batchSize) {
       const item = state.frontier[0];
-      const origin = originOf(item.url);
-      if (origin && !state.robots[origin]) {
-        await loadRobots(origin, state.robots, budget).catch(() => {});
-        if (budget?.aborted) {
-          delete state.robots[origin]; // retry before visiting this host
-          break;
-        }
-      }
+      const allowed = await mayRead(item.url);
+      if (budget?.aborted) break; // its robots.txt may not have been read
       state.frontier.shift();
-      if (isDisallowed(item.url, state.robots)) {
+      if (!allowed) {
         queued.delete(item.url);
         skipped.add(item.url);
         continue;
@@ -607,7 +629,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     const t0 = Date.now();
     const results = await Promise.all(batch.map(async (item) => {
       if (budget?.aborted) return null;
-      const fr = await fetchFollowing(item.url, inSite, budget);
+      const fr = await fetchFollowing(item.url, inSite, mayRead, budget);
       return budget?.aborted ? null : analyze(item.url, item.depth, fr, inSite);
     }));
     // A budget interruption isn't a fetch error. Keep these URLs queued at their original depth.

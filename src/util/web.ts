@@ -65,9 +65,13 @@ export function sitesOn(siteUrl: string, urls: Iterable<string>, others: Iterabl
   for (const url of others) add(url, 0);
   if (pages.size < 2) return undefined;
   const sites = [...pages].map(([host, n]) => ({ host, pages: n })).sort((a, b) => b.pages - a.pages);
+  return { sites, scopeNote: mixNote(siteUrl, sites) };
+}
+
+export function mixNote(siteUrl: string, sites: SiteShare[]): string {
   const main = siteUrl.slice("sc-domain:".length);
-  const example = pages.has(main) ? main : sites[0].host;
-  return { sites, scopeNote: `These results mix ${sites.length} sites on one domain. To judge one on its own, or to prove a before and after, use siteUrl "host:${example}".` };
+  const example = sites.some((s) => s.host === main) ? main : sites[0].host;
+  return `These results mix ${sites.length} sites on one domain. To judge one on its own, or to prove a before and after, use siteUrl "host:${example}".`;
 }
 
 /** Match whole path segments, with either spelling of a prefix's trailing slash. */

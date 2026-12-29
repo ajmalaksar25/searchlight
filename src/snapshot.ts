@@ -3,10 +3,10 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { siteDir } from "./config.js";
 import { latestCrawl, type Crawl } from "./crawl.js";
-import { isHtml, pageDifference } from "./crawlcompare.js";
+import { isHtml, pageDifference, readBy } from "./crawlcompare.js";
 import { loadCoverage } from "./coverage.js";
-import { pageCheckCounts, ruleChanges, type RuleChange } from "./siteaudit.js";
-import { sitesOn, type SiteShare } from "./util/web.js";
+import { pageCheckCounts, ruleChanges, sitesInBoth, type RuleChange } from "./siteaudit.js";
+import { mixNote, sitesOn, type SiteShare } from "./util/web.js";
 import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
 
 /**
@@ -64,10 +64,6 @@ export interface Snapshot {
   findings: SnapshotFinding[];
 }
 
-function todayUTC(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
 function snapshotsDir(siteUrl: string): string {
   const dir = path.join(siteDir(siteUrl), "snapshots");
   fs.mkdirSync(dir, { recursive: true });
@@ -78,18 +74,21 @@ function compactFinding(f: { id: string; severity: Severity; title: string; coun
   return { id: f.id, severity: f.severity, title: f.title, count: f.count };
 }
 
+/** The crawl kept with a snapshot, with the addresses behind each of its findings that rests on that crawl. */
+interface KeptCrawl extends Crawl {
+  behind?: Record<string, string[]>;
+}
+
 /** Capture the current diagnosis and keep it, next to any earlier snapshot. Returns it with the key it is saved under. */
 export async function captureSnapshot(siteUrl: string): Promise<{ key: string; snapshot: Snapshot }> {
-  const d = await diagnoseSite(siteUrl);
+  const behind: Record<string, string[]> = {};
+  const d = await diagnoseSite(siteUrl, behind);
   const crawl = latestCrawl(siteUrl);
   const { pages, affected } = pageCheckCounts(siteUrl, crawl);
+  const tried = Object.keys(crawl.records).length > 0;
   const dir = snapshotsDir(siteUrl);
   const capturedAt = new Date().toISOString();
-  const taken = (key: string) => fs.existsSync(path.join(dir, `${key}.json`));
-  let key = capturedAt.slice(0, 10);
-  for (let at = Date.parse(capturedAt); taken(key); at += 1000) key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
-  const crawlFile = `${key}.crawl.json.gz`;
-  const snapshot: Snapshot = {
+  const snapshotAs = (key: string): Snapshot => ({
     siteUrl,
     date: capturedAt.slice(0, 10),
     capturedAt,
@@ -105,13 +104,25 @@ export async function captureSnapshot(siteUrl: string): Promise<{ key: string; s
       looksScaryButFine: d.triage.looksScaryButFine.length,
       working: d.triage.working.length,
     },
-    ...(pages && { pageChecks: { crawledAt: crawl.crawledAt, done: crawl.done, pages, affected, crawlFile } }),
+    // Also when not one page loaded: a site that broke down is what a comparison must show.
+    ...(tried && { pageChecks: { crawledAt: crawl.crawledAt, done: crawl.done, pages, affected, crawlFile: `${key}.crawl.json.gz` } }),
     ...sitesOn(siteUrl, new Set([...Object.keys(loadCoverage(siteUrl)), ...Object.values(crawl.records).filter(isHtml).map((r) => r.url)]), Object.keys(crawl.records)),
     findings: [...d.triage.fixNow, ...d.triage.worthImproving].map(compactFinding),
-  };
-  if (pages) fs.writeFileSync(path.join(dir, crawlFile), gzipSync(JSON.stringify(crawl)));
-  fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(snapshot, null, 2));
-  return { key, snapshot };
+  });
+  let key = capturedAt.slice(0, 10);
+  for (let at = Date.parse(capturedAt); ; at += 1000) {
+    const snapshot = snapshotAs(key);
+    try {
+      // "wx" refuses a name that exists, so two captures at the same moment, also by two running copies, are both kept.
+      fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify(snapshot, null, 2), { flag: "wx" });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      key = new Date(at).toISOString().slice(0, 19).replace(/:/g, "-");
+      continue;
+    }
+    if (tried) fs.writeFileSync(path.join(dir, `${key}.crawl.json.gz`), gzipSync(JSON.stringify({ ...crawl, behind } satisfies KeptCrawl)));
+    return { key, snapshot };
+  }
 }
 
 /** The snapshots of a site by their key (a date, or a date and time), oldest → newest. */
@@ -188,6 +199,8 @@ export interface ProgressReport {
     resolved: SnapshotFinding[]; // in baseline, gone now
     new: SnapshotFinding[]; // not in baseline, present now
     persisting: SnapshotFinding[]; // present in both (the "to" version)
+    /** Gone or new, but one of the crawls did not read the pages it is about. Never call these resolved or new. */
+    unconfirmed?: SnapshotFinding[];
   };
 }
 
@@ -196,19 +209,18 @@ function delta(from: number, to: number): MetricDelta {
 }
 
 /** The crawl a snapshot was taken from. */
-function loadSnapshotCrawl({ siteUrl, pageChecks }: Snapshot): Crawl | null {
+function loadSnapshotCrawl({ siteUrl, pageChecks }: Snapshot): KeptCrawl | null {
   try {
-    return JSON.parse(gunzipSync(fs.readFileSync(path.join(siteDir(siteUrl), "snapshots", path.basename(pageChecks!.crawlFile)))).toString("utf8")) as Crawl;
+    return JSON.parse(gunzipSync(fs.readFileSync(path.join(siteDir(siteUrl), "snapshots", path.basename(pageChecks!.crawlFile)))).toString("utf8")) as KeptCrawl;
   } catch {
     return null;
   }
 }
 
-function diffPageChecks(from: Snapshot, to: Snapshot): ProgressReport["pageChecks"] {
+function diffPageChecks(from: Snapshot, to: Snapshot, before: Crawl | null, after: Crawl | null): ProgressReport["pageChecks"] {
   if (!from.pageChecks || !to.pageChecks) return undefined;
   const head = ({ affected: _, crawlFile: __, ...rest }: PageChecks) => rest;
   const heads = { from: head(from.pageChecks), to: head(to.pageChecks) };
-  const [before, after] = [loadSnapshotCrawl(from), loadSnapshotCrawl(to)];
   if (!before || !after) {
     return { ...heads, improved: [], worse: [], unchanged: [], note: "The pages are not compared: the crawl kept with one of these snapshots (.crawl.json.gz) is missing or unreadable." };
   }
@@ -246,13 +258,26 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const fromIds = new Set(from.findings.map((f) => f.id));
   const toIds = new Set(to.findings.map((f) => f.id));
 
-  const resolved = from.findings.filter((f) => !toIds.has(f.id));
-  const newly = to.findings.filter((f) => !fromIds.has(f.id));
+  const [before, after] = [loadSnapshotCrawl(from), loadSnapshotCrawl(to)];
+  const readBefore = before && readBy(to.siteUrl, before);
+  const readAfter = after && readBy(to.siteUrl, after);
+  /** Other findings come from Google or from files read on the spot. These rest on pages, which both crawls must have read. */
+  const proven = (f: SnapshotFinding): boolean => {
+    if (!f.id.startsWith("reconcile:")) return true;
+    if (!readBefore || !readAfter) return false;
+    if (f.id === "reconcile:sitemap-robots") return true;
+    return fromIds.has(f.id) ? !!before.behind?.[f.id]?.every(readAfter) : !!after.behind?.[f.id]?.some(readBefore);
+  };
+  const gone = from.findings.filter((f) => !toIds.has(f.id));
+  const added = to.findings.filter((f) => !fromIds.has(f.id));
+  const resolved = gone.filter(proven);
+  const newly = added.filter(proven);
+  const unconfirmed = [...gone, ...added].filter((f) => !proven(f));
   const persisting = to.findings.filter((f) => fromIds.has(f.id));
 
   const sameScoring = from.scoreVersion === to.scoreVersion;
   const health = nullableDelta(from.healthScore, to.healthScore);
-  if (!sameScoring) health.change = null;
+  if (!sameScoring || unconfirmed.length) health.change = null;
   const scoreChange = health.change;
   const indexedChange = to.metrics.indexed - from.metrics.indexed;
   // Numbers that leave out different subdomains are not about the same site.
@@ -264,10 +289,14 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   };
   const clicks = traffic(from.metrics.clicks28d, to.metrics.clicks28d);
 
-  const mixed = [to, from].find((s) => s.scopeNote);
+  const zero = (sites: SiteShare[] = []) => sites.map(({ host }) => ({ host, pages: 0 }));
+  const all = [...(to.sites ?? []), ...((before && after && sitesInBoth(to.siteUrl, before, after)?.sites) || []), ...zero(from.sites)];
+  const sites = all.filter((s, i) => all.findIndex((o) => o.host === s.host) === i);
   const parts: string[] = [];
   if (!sameScoring) {
     parts.push("Health grades are not comparable because the scoring method changed");
+  } else if (unconfirmed.length) {
+    parts.push(`Health grades are not compared: one of the crawls did not read the pages behind ${unconfirmed.length === 1 ? "an issue that changed" : `${unconfirmed.length} issues that changed`} (unconfirmed)`);
   } else if (scoreChange === null) {
     parts.push("No health comparison is available because at least one report has no grade");
   } else if (scoreChange !== 0) {
@@ -278,7 +307,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (indexedChange !== 0) parts.push(`${indexedChange > 0 ? "+" : ""}${indexedChange} indexed pages`);
   if (resolved.length > 0) parts.push(`${resolved.length} issue${resolved.length > 1 ? "s" : ""} resolved`);
   if (newly.length > 0) parts.push(`${newly.length} new issue${newly.length > 1 ? "s" : ""}`);
-  const checks = diffPageChecks(from, to);
+  const checks = diffPageChecks(from, to, before, after);
   if (checks?.improved.length) parts.push(`Pages fixed in ${checks.improved.length} page check${checks.improved.length > 1 ? "s" : ""}`);
   if (checks?.worse.length) parts.push(`More pages affected in ${checks.worse.length} page check${checks.worse.length > 1 ? "s" : ""}`);
   if (!sameHosts) parts.push("Search traffic is not comparable because different subdomains were left out (hostsLeftOut)");
@@ -296,7 +325,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
     headline,
     healthScore: { ...health, grade: { from: from.grade, to: to.grade } },
     hostsLeftOut: { from: from.hostsLeftOut, to: to.hostsLeftOut },
-    ...(mixed && { sites: mixed.sites, scopeNote: mixed.scopeNote }),
+    ...(sites.length > 1 && { sites, scopeNote: mixNote(to.siteUrl, sites) }),
     metrics: {
       indexed: delta(from.metrics.indexed, to.metrics.indexed),
       notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),
@@ -307,6 +336,6 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
       aiImpressions28d: traffic(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
     },
     ...(checks && { pageChecks: checks }),
-    issues: { resolved, new: newly, persisting },
+    issues: { resolved, new: newly, persisting, ...(unconfirmed.length && { unconfirmed }) },
   };
 }
