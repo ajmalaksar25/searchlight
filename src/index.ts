@@ -21,6 +21,7 @@ const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 
 Usage:
   searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
+                             audit host:example.com leaves out its other subdomains
   searchlight login [file]     Sign in with Google (opens a browser). For Analytics too, pass
                              your own client_secret JSON file once (see: setup)
   searchlight logout           Remove the stored token
@@ -62,7 +63,7 @@ function scopeSummary(): string {
 function printStatus(): void {
   const { state, nextStep } = setupState();
   const lines = [
-    hasToken() ? "Authenticated." : "Not authenticated.",
+    hasToken() ? "Signed in to Google." : "Not signed in to Google. That is only needed for Search Console and Analytics data: `searchlight audit <site>` works without it.",
     `  Token:    ${TOKEN_PATH}`,
     `  Scopes:   ${scopeSummary()}`,
     `  Default:  ${defaultSite() ?? "(none)"}`,
@@ -210,6 +211,7 @@ function auditSiteCmd(args: string[], fixes = false): void {
   const a = siteAudit(resolveAlias(target));
   console.error(`\n${a.siteUrl} — site audit${a.score === null ? "" : ` (${a.grade}, ${a.score}/100)`}`);
   console.error(`  ${a.headline}`);
+  if (a.scopeNote) console.error(`  ${a.scopeNote}`);
   console.error(`  ${a.metrics.htmlPages} pages read | ${a.metrics.indexable} indexable | ${a.metrics.broken} broken | ${a.metrics.orphans ?? "not yet known how many"} orphaned`);
   if (a.findings.length) {
     console.error("  Findings (worst first):");

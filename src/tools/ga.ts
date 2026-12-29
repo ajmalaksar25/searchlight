@@ -8,8 +8,11 @@ import {
   listMeasurementIds,
   matchProperty,
   noProperty,
+  streamFor,
 } from "../ga.js";
 import { gtagSnippet } from "../provision.js";
+import { defaultSite } from "../config.js";
+import { cleanHost, siteName } from "../util/web.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 const gaFail = (e: unknown) => fail(new Error(gaErrorMessage(e)));
@@ -51,12 +54,15 @@ export const register: ToolModule = (server, ctx) => {
         metrics: z.array(z.string()).optional().describe("GA4 metric names. Required unless a preset is set."),
         dimensions: z.array(z.string()).optional().describe("GA4 dimension names, e.g. ['date','pagePath']."),
         orderByMetricDesc: z.string().optional().describe("Sort by this metric, descending."),
+        host: z.string().optional().describe("Count only visits to this host, with and without www, e.g. 'example.com'. For a property that measures several subdomains."),
         days: z.number().int().min(1).max(365).optional().describe("Lookback window. Default 28."),
         limit: z.number().int().min(1).max(1000).optional().describe("Rows. Default 100."),
       },
     },
-    async ({ propertyId, preset, metrics, dimensions, orderByMetricDesc, days, limit }) => {
+    async ({ propertyId, preset, metrics, dimensions, orderByMetricDesc, host: site, days, limit }) => {
       try {
+        const host = site && cleanHost(site.replace(/^(host|sc-domain):/i, ""));
+        if (site && !host) return fail(new Error(`"${site}" is not a host. Write it as example.com.`));
         if (preset === "traffic") {
           dimensions ??= ["sessionDefaultChannelGroup"];
           metrics ??= ["sessions", "totalUsers", "screenPageViews", "engagementRate"];
@@ -76,6 +82,7 @@ export const register: ToolModule = (server, ctx) => {
             limit: limit ?? 50,
             orderByMetricDesc: orderByMetricDesc ?? "sessions",
             sourceMatches: AI_ASSISTANTS,
+            host,
           });
           return ok({
             ...report,
@@ -85,7 +92,7 @@ export const register: ToolModule = (server, ctx) => {
           });
         }
         if (!metrics?.length) return fail(new Error("Provide `metrics` (or a `preset`)."));
-        return ok(await runReport(propertyId, { days, dimensions, metrics, limit, orderByMetricDesc }));
+        return ok(await runReport(propertyId, { days, dimensions, metrics, limit, orderByMetricDesc, host }));
       } catch (e) {
         return gaFail(e);
       }
@@ -113,9 +120,10 @@ export const register: ToolModule = (server, ctx) => {
       try {
         let resolvedPropertyId = propertyId;
         let displayName: string | undefined;
+        // With a property named, the site only helps to pick its stream, so having none is fine.
+        const site = siteUrl || !propertyId ? ctx.resolveSite(siteUrl).siteUrl : (ctx.getActiveSite() ?? defaultSite());
         if (!resolvedPropertyId) {
-          const { siteUrl: site } = ctx.resolveSite(siteUrl);
-          const { property: prop, candidates } = await matchProperty(site);
+          const { property: prop, candidates } = await matchProperty(site!);
           if (!prop) {
             return ok({
               site,
@@ -139,17 +147,30 @@ export const register: ToolModule = (server, ctx) => {
               "in GA Admin → Data Streams, or use create_ga4_property to provision one.",
           });
         }
-        const primary = streams[0].measurementId;
+        const own = site ? streamFor(streams, site) : undefined;
+        // Someone else's tag on this site would send its visits to the wrong place. A lone stream of a property that was
+        // asked for by number, with no site known, can only be the one that is meant.
+        const stream = own ?? (!site && streams.length === 1 ? streams[0] : undefined);
+        if (!stream) {
+          return ok({
+            propertyId: resolvedPropertyId,
+            displayName,
+            site,
+            found: false,
+            streams,
+            hint:
+              `No web stream of this property has the address of ${site ? siteName(site) : "a site you named"}. Don't install one of these without asking: ` +
+              "each belongs to the address in defaultUri. Add a web stream for the site in GA Admin → Data Streams, or pass the siteUrl it is for.",
+          });
+        }
+        const primary = stream.measurementId;
         return ok({
           propertyId: resolvedPropertyId,
           displayName,
           measurementId: primary,
           streams,
           gtagSnippet: gtagSnippet(primary),
-          hint:
-            streams.length > 1
-              ? `Multiple web streams found; using ${primary}. Install the gtag snippet in the site <head>/layout.`
-              : "Install the gtag snippet in the site <head>/layout (consent-gated if you use a consent banner).",
+          hint: `${primary} is the tag of ${stream.defaultUri || "a stream without an address"}. Install the gtag snippet in the <head>/layout of that site only (consent-gated if you use a consent banner).`,
         });
       } catch (e) {
         return gaFail(e);

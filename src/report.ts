@@ -20,6 +20,7 @@ export function siteAuditReport(siteUrl: string): { markdown: string; audit: Sit
   }
 
   L.push(a.headline, "");
+  if (a.sites) L.push(`Covers ${a.sites.length} sites on this domain: ${a.sites.map((s) => `${s.host} (${s.pages} page${s.pages === 1 ? "" : "s"})`).join(", ")}.`, "");
   if (a.score !== null) L.push(`**${a.done ? "Grade" : "Sample grade"} ${a.grade} · ${a.score}/100**`, "");
   L.push(
     "| Metric | Value |",

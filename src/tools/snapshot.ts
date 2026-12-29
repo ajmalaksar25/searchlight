@@ -23,7 +23,8 @@ export const register: ToolModule = (server, ctx) => {
         "Capture today's diagnosis (health score if available, indexed counts, 28-day traffic, and issues) " +
         "as a dated snapshot under the local cache. Run this BEFORE making changes so you have a baseline, then " +
         "again after them, the same day or later. Nothing is overwritten. Then progress_report shows what improved. " +
-        "Run refresh_coverage first for the fullest picture.",
+        "Run crawl_site (until done) and refresh_coverage first: the snapshot then also holds how many pages each site_audit " +
+        "check affects. On a domain with several subdomains, pass host:example.com to freeze one site on its own.",
       inputSchema: { siteUrl: siteUrlOptional },
     },
     async ({ siteUrl }) => {
@@ -33,6 +34,7 @@ export const register: ToolModule = (server, ctx) => {
         return ok({
           saved: key,
           snapshot,
+          ...(!snapshot.pageChecks && { missing: "No crawl yet, so the page checks (titles, canonicals, broken links) are not in this snapshot. Run crawl_site until done, then snapshot_baseline again, before changing anything." }),
           hint: "Baseline saved. Make your fixes, then run snapshot_baseline again and progress_report to see the delta.",
         });
       } catch (e) {
@@ -77,7 +79,7 @@ export const register: ToolModule = (server, ctx) => {
       title: "Progress report (diff two baseline snapshots)",
       description:
         "Compare two snapshots and report health changes when both grades use the same method, indexed/traffic " +
-        "deltas, and which issues were RESOLVED, which are NEW, and which PERSIST. Defaults to oldest→newest; pass " +
+        "deltas, per page check how many pages are proven fixed, new or still affected, and which issues were RESOLVED, which are NEW, and which PERSIST (unconfirmed: a page, a sitemap or Google did not answer one of the two times, so prove nothing). Defaults to oldest→newest; pass " +
         "from/to (from list_snapshots) to compare specific ones. This is how before→after is proven.",
       inputSchema: {
         siteUrl: siteUrlOptional,

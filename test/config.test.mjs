@@ -50,3 +50,10 @@ test("a site saved by 0.1 without its slash keeps its crawls and snapshots", () 
   fs.mkdirSync(old, { recursive: true });
   assert.equal(siteDir("https://legacy.test/"), old);
 });
+
+test("host: names one site, with or without www, however it is typed", () => {
+  for (const typed of ["host:example.com", "HOST:www.Example.com", "host:https://www.example.com/blog?x=1"]) {
+    assert.equal(normalizeSite(typed), "host:example.com", typed);
+  }
+  assert.notEqual(siteDir("host:example.com"), siteDir("sc-domain:example.com"));
+});

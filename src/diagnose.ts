@@ -1,15 +1,16 @@
 import {
-  gscClient,
+  submittedSitemaps,
   runSearchAnalytics,
   lastDays,
   rowsToObjects,
   type AnalyticsRow,
 } from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
-import { addSitemap, boundaryFor, loadCrawl } from "./crawl.js";
+import { addSitemap, boundaryFor, latestCrawl, type Crawl } from "./crawl.js";
+import { Reconciled, type Evidence } from "./reconcile.js";
 import type { Steps } from "./platforms.js";
 import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
-import { normKey, robotsBlocks } from "./util/web.js";
+import { sitesOn, type SiteShare } from "./util/web.js";
 import { blockedCrawlers } from "./aicrawlers.js";
 import { aiTotals } from "./aitraffic.js";
 import { pagespeedApiKey } from "./keys.js";
@@ -40,6 +41,8 @@ export interface Diagnosis {
   grade: string | null;
   hostsLeftOut: ExcludedHost[];
   headline: string;
+  sites?: SiteShare[]; // when the inspected pages belong to more than one site on the domain
+  scopeNote?: string;
   metrics: {
     indexed: number;
     notIndexed: number;
@@ -135,18 +138,35 @@ const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: str
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
+/** A diagnosis with what it rests on, so that a later one can be compared with it without guessing. */
+export interface Examined {
+  diagnosis: Diagnosis;
+  crawl: Crawl;
+  evidence: Evidence;
+  /** Findings by id that could not be checked this time. That they are missing does not mean all is well. */
+  unchecked: string[];
+}
+
+export const diagnoseSite = async (siteUrl: string): Promise<Diagnosis> => (await examineSite(siteUrl)).diagnosis;
+
+export async function examineSite(siteUrl: string): Promise<Examined> {
   const findings: Finding[] = [];
+  const unchecked: string[] = [];
 
   // --- live checks: sitemap + robots reachability ---
   const hosts = candidateHosts(siteUrl);
   let sitemapRedirects = false;
   const readableSitemaps: string[] = [];
-  const robotsRules: Record<string, { disallow: string[]; allow: string[] }> = {};
+  const unread: string[] = []; // sitemaps and robots.txt files
+  const robotsRules: Evidence["robots"] = {};
+  let answered = false; // one host at least answered everything we asked
   const robotsBodies: Record<string, string> = {};
   for (const host of hosts) {
-    const { robots: rb, rules, readable, redirects } = await probeSitemaps(host);
-    robotsRules[host] = rules;
+    const { robots: rb, robotsKnown, rules, readable, redirects, unread: unreadHere, silent } = await probeSitemaps(host);
+    if (robotsKnown) robotsRules[host] = { disallow: rules.disallow, allow: rules.allow };
+    unread.push(...unreadHere);
+    answered ||= !silent;
+    if (!rb.status) unchecked.push(`robots:${host}`);
     robotsBodies[host] = rb.body;
     readableSitemaps.push(...readable);
     sitemapRedirects ||= redirects;
@@ -172,6 +192,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     await sleep(50);
   }
   if (!readableSitemaps.length) {
+    if (!answered) unchecked.push("sitemap:unreadable");
     findings.push({
       id: "sitemap:unreadable",
       severity: sitemapRedirects ? "warning" : "critical",
@@ -187,9 +208,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
 
   // --- submitted-sitemap check (GSC) ---
   try {
-    const gsc = await gscClient();
-    const sm = await gsc.sitemaps.list({ siteUrl });
-    if ((sm.data.sitemap ?? []).length === 0) {
+    if ((await submittedSitemaps(siteUrl)).length === 0) {
       findings.push({
         id: "sitemap:not-submitted",
         severity: "warning",
@@ -199,7 +218,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       });
     }
   } catch {
-    /* ignore */
+    unchecked.push("sitemap:not-submitted");
   }
 
   // --- cross-source reconciliation (only when a crawl exists) ---
@@ -207,9 +226,10 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   // robots × GSC — mismatches no single source can see. Degrades to a no-op when
   // crawl_site hasn't run, so diagnose_site is unchanged without a crawl.
   const inSite = boundaryFor(siteUrl);
-  const crawlRecs = Object.values(loadCrawl(siteUrl)).filter((r) => inSite(r.url));
+  const crawl = latestCrawl(siteUrl);
+  const crawlRecs = Object.values(crawl.records).filter((r) => inSite(r.url));
   const sitemapPages = new Set<string>();
-  if (crawlRecs.length > 0) for (const u of readableSitemaps) await addSitemap(u, sitemapPages, inSite);
+  if (crawlRecs.length > 0) for (const u of readableSitemaps) unread.push(...(await addSitemap(u, sitemapPages, inSite)));
   const dates = lastDays(28);
   const { hostsLeftOut, dimensionFilters } = await siteTrafficScope(siteUrl, dates, undefined, { crawled: crawlRecs, sitemapPages });
   const left = new Set(hostsLeftOut.map((r) => r.host));
@@ -259,23 +279,15 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     });
   }
 
+  const evidence: Evidence = {
+    listed: [...sitemapPages],
+    unread: [...new Set(unread)],
+    robots: robotsRules,
+    indexed: Object.fromEntries(Object.values(cov).map((c) => [c.url, c.verdict === "PASS"])),
+  };
   if (crawlRecs.length > 0) {
-    const byKey = new Map(crawlRecs.map((r) => [normKey(r.url), r]));
-    const uniqSitemap = [...sitemapPages];
-    const blockedByRobots = (url: string): boolean => {
-      let host: string, path: string;
-      try {
-        const u = new URL(url);
-        host = u.host;
-        path = u.pathname + u.search;
-      } catch {
-        return false;
-      }
-      const rules = robotsRules[host];
-      return !!rules && robotsBlocks(path, rules.disallow, rules.allow);
-    };
-
-    const noidxInSitemap = uniqSitemap.filter((u) => byKey.get(normKey(u))?.noindex);
+    const reconciled = new Reconciled(Object.fromEntries(crawlRecs.map((r) => [r.url, r])), evidence);
+    const noidxInSitemap = reconciled.bad("reconcile:sitemap-noindex");
     if (noidxInSitemap.length) {
       findings.push({
         id: "reconcile:sitemap-noindex",
@@ -288,7 +300,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       });
     }
 
-    const blocked = uniqSitemap.filter(blockedByRobots);
+    const blocked = reconciled.bad("reconcile:sitemap-robots");
     if (blocked.length) {
       findings.push({
         id: "reconcile:sitemap-robots",
@@ -301,10 +313,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       });
     }
 
-    const sitemapNon200 = uniqSitemap.filter((u) => {
-      const r = byKey.get(normKey(u));
-      return !!r && r.status >= 300;
-    });
+    const sitemapNon200 = reconciled.bad("reconcile:sitemap-non200");
     if (sitemapNon200.length) {
       findings.push({
         id: "reconcile:sitemap-non200",
@@ -317,16 +326,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       });
     }
 
-    const canonBad = crawlRecs.filter((r) => {
-      if (!r.canonical) return false;
-      let target;
-      try {
-        target = byKey.get(normKey(new URL(r.canonical, r.finalUrl).href));
-      } catch {
-        return false;
-      }
-      return !!target && normKey(target.url) !== normKey(r.url) && (target.noindex || target.status >= 400);
-    });
+    const canonBad = reconciled.bad("reconcile:canonical-nonindexable");
     if (canonBad.length) {
       findings.push({
         id: "reconcile:canonical-nonindexable",
@@ -335,15 +335,11 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
         why: "These pages point their canonical at a URL that is itself noindexed or broken — so Google is told the 'real' version is one it can't index, and may drop both.",
         whatToDo: "Point the canonical at a live, indexable URL (usually the page itself).",
         count: canonBad.length,
-        sampleUrls: canonBad.slice(0, 10).map((r) => r.url),
+        sampleUrls: canonBad.slice(0, 10),
       });
     }
 
-    const indexedBroken = Object.values(cov).filter((c) => {
-      if (c.verdict !== "PASS") return false;
-      const r = byKey.get(normKey(c.url));
-      return !!r && (r.status >= 400 || r.noindex);
-    });
+    const indexedBroken = reconciled.bad("reconcile:indexed-broken");
     if (indexedBroken.length) {
       findings.push({
         id: "reconcile:indexed-broken",
@@ -352,13 +348,14 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
         why: "Google still lists these, but the live page now returns an error or says noindex — they'll fall out of search and users may hit dead pages.",
         whatToDo: "Restore the pages (or remove the noindex); if intentionally gone, 301 them to a relevant live page.",
         count: indexedBroken.length,
-        sampleUrls: indexedBroken.slice(0, 10).map((c) => c.url),
+        sampleUrls: indexedBroken.slice(0, 10),
       });
     }
   }
 
   // --- who robots.txt keeps out ---
   const primaryHost = await liveHost(hosts);
+  if (!robotsRules[primaryHost]) unchecked.push("robots:google-blocked", "ai:blocked-crawlers");
   const access = blockedCrawlers(robotsBodies[primaryHost] ?? "");
   if (access.googleBlocked) {
     findings.push({
@@ -474,12 +471,13 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     : score === null ? "" : "No indexing blockers found in these checks.";
   const headline = [checked, status].filter(Boolean).join(" ");
 
-  return {
+  const diagnosis: Diagnosis = {
     siteUrl,
     healthScore: score,
     hostsLeftOut,
     grade,
     headline,
+    ...sitesOn(siteUrl, Object.keys(cov)),
     metrics: {
       indexed: totals.indexed,
       notIndexed: totals.notIndexed,
@@ -498,4 +496,5 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       working: findings.filter((f) => f.severity === "good"),
     },
   };
+  return { diagnosis, crawl, evidence, unchecked };
 }

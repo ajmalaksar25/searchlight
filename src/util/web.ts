@@ -19,12 +19,71 @@ export async function fetchText(url: string, userAgent: string, budget?: AbortSi
     headers: { "User-Agent": userAgent },
     signal: requestSignal(budget),
   });
-  if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`fetch ${url} -> ${res.status}`), { status: res.status });
   return res.text();
+}
+
+/** A host name as it stands in URLs: "Bücher.de" is "xn--bcher-kva.de". "" when it is not one. */
+export function urlHost(input: string): string {
+  const address = "https://" + input.trim().replace(/^https?:\/\//i, "");
+  return URL.canParse(address) ? new URL(address).host : "";
+}
+
+export const cleanHost = (input: string): string => urlHost(input).replace(/^www\./, "");
+
+/**
+ * "host:example.com" is one site on its own: that host with and without www, and none of its other subdomains. Search
+ * Console has no such property, so its numbers are read from the property that contains it (see gsc.ts).
+ */
+export const oneHost = (siteUrl: string): string | null => (siteUrl.startsWith("host:") ? siteUrl.slice("host:".length) : null);
+
+/** The site's bare name when it is a domain property or a single host; null for a URL prefix. */
+export const siteDomainName = (siteUrl: string): string | null =>
+  oneHost(siteUrl) ?? (siteUrl.startsWith("sc-domain:") ? siteUrl.slice("sc-domain:".length).toLowerCase() : null);
+
+/** A site as people read it, without the prefix that says what kind it is. */
+export const siteName = (siteUrl: string): string => siteUrl.replace(/^(sc-domain:|host:|https?:\/\/)/i, "").replace(/\/+$/, "");
+
+export interface SiteShare {
+  host: string;
+  pages: number;
+}
+
+/**
+ * The separate sites behind the results for a domain property, largest first, when there is more than one. `others` are
+ * addresses that count in the results without being a page that was read, such as a broken link.
+ */
+export function sitesOn(siteUrl: string, urls: Iterable<string>, others: Iterable<string> = []): { sites: SiteShare[]; scopeNote: string } | undefined {
+  if (!siteUrl.startsWith("sc-domain:")) return undefined;
+  const pages = new Map<string, number>();
+  const add = (url: string, n: number) => {
+    if (!URL.canParse(url)) return;
+    const host = new URL(url).host.replace(/^www\./, "");
+    pages.set(host, (pages.get(host) ?? 0) + n);
+  };
+  for (const url of urls) add(url, 1);
+  for (const url of others) add(url, 0);
+  if (pages.size < 2) return undefined;
+  const sites = [...pages].map(([host, n]) => ({ host, pages: n })).sort((a, b) => b.pages - a.pages);
+  return { sites, scopeNote: mixNote(siteUrl, sites) };
+}
+
+export function mixNote(siteUrl: string, sites: SiteShare[]): string {
+  const main = siteUrl.slice("sc-domain:".length);
+  const example = sites.some((s) => s.host === main) ? main : sites[0].host;
+  return `These results mix ${sites.length} sites on one domain. To judge one on its own, or to prove a before and after, use siteUrl "host:${example}".`;
 }
 
 /** Match whole path segments, with either spelling of a prefix's trailing slash. */
 export function boundaryFor(siteUrl: string): (url: string) => boolean {
+  const only = oneHost(siteUrl);
+  if (only) {
+    return (url) => {
+      if (!URL.canParse(url)) return false;
+      const u = new URL(url);
+      return (u.protocol === "http:" || u.protocol === "https:") && (u.host === only || u.host === "www." + only);
+    };
+  }
   const domain = siteUrl.startsWith("sc-domain:") ? siteUrl.slice("sc-domain:".length).toLowerCase() : null;
   let root: URL;
   try {

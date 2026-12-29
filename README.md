@@ -112,6 +112,7 @@ These also appear as ready-made prompts in apps that show them.
 | To know if AI answers show you | *How often do Google's AI answers show us, and on which pages?* |
 | Something to write about | *What should we publish next? We make wedding cakes in Leeds.* |
 | Better titles | *Improve this page for the people who search for it: …* |
+| A starting point | *Freeze a baseline of www.example.com, without our other subdomains, before we change anything.* |
 | Proof that a fix worked | *Compare the site with how it was before we fixed it.* |
 
 ---
@@ -209,7 +210,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 | Clients | `client_report`, `client_profile`, `work_log` |
 | The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates` |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
-| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`), `ga_list_properties`, `ga_measurement_id` |
+| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
 | Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
 | Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
@@ -236,11 +237,16 @@ numbers at all; for those, `ga_report` with the preset `ai_assistants` counts th
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
-canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text) you can share as Markdown.
+canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images)
+you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
 what to fix and the pages linking to it, paged by `offset`.
 For before and after: fix, run `crawl_site` with `reset: true`, then `site_audit` with `compare: true`
-for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this.
+for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. A page is only called
+fixed when the new crawl read it again without the problem, and only called new when the earlier one read it without. A
+broken link is fixed when every page that had it was read again and none has it. Whatever one of the crawls could not see
+(a blocked page, a redirect to a page that gives an error, an image that gave no answer) is listed apart. An image that
+gave no answer in either crawl is left out. If the two crawls read different pages, it says not to compare the grades.
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
@@ -249,7 +255,19 @@ them by index status.
 
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
 freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
-what improved — which issues resolved, which are new, and how score and traffic moved.
+what improved — which issues resolved, which are new, and how score and traffic moved. Finish a `crawl_site` first and
+the baseline also keeps that crawl, so the report can compare page by page, with the same proof as `site_audit`. An issue
+that is gone only because a page, a sitemap or Google did not answer is listed as unconfirmed, and the health scores are
+then not compared.
+
+**One site of a domain:** a domain property mixes every subdomain in one result. Write the site as
+`host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,
+search numbers and baselines. `host:shop.example.com` does the same for a shop. When a result does mix several sites, it
+says so and names them. The daily limit on index checks is Google's, per property, so the sites of one domain share it.
+The Google numbers need a domain property (`sc-domain:`) in your Search Console; the crawl needs nothing. Google adds up
+one site of a domain page by page, so its impressions can differ a little from the totals of the whole property.
+`client_profile` and `work_log` belong to the client: `host:example.com` and `sc-domain:example.com` share them, while
+`host:shop.example.com` has its own. A report on one site leaves out work logged for a page of another.
 
 ---
 

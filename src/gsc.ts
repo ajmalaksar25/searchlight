@@ -1,6 +1,7 @@
 import type { searchconsole_v1 } from "@googleapis/searchconsole";
 import { getAuthClient } from "./auth.js";
 import { round } from "./util/result.js";
+import { boundaryFor, oneHost, urlHost } from "./util/web.js";
 
 /**
  * An authorized Search Console v1 client. The auth client type derives from the same package (see auth.ts), so it
@@ -10,6 +11,48 @@ export async function gscClient(): Promise<searchconsole_v1.Searchconsole> {
   const auth = await getAuthClient();
   const { searchconsole } = await import("@googleapis/searchconsole");
   return searchconsole({ version: "v1", auth });
+}
+
+const PROPERTY_TTL_MS = 60_000;
+const found = new Map<string, { at: number; property: string }>();
+
+/**
+ * The Search Console property to ask about a site. Usually the site itself; for "host:example.com" the smallest domain
+ * property that contains it. A URL-prefix property will not do: it holds one spelling of the address, so the visits to
+ * the other one would be missing without a word.
+ */
+export async function propertyFor(siteUrl: string): Promise<string> {
+  const host = oneHost(siteUrl);
+  if (!host) return siteUrl;
+  const hit = found.get(siteUrl);
+  if (hit && Date.now() - hit.at < PROPERTY_TTL_MS) return hit.property;
+  const res = await (await gscClient()).sites.list();
+  const mine = (res.data.siteEntry ?? []).filter((s) => s.siteUrl && s.permissionLevel !== "siteUnverifiedUser").map((s) => s.siteUrl!);
+  const [property] = mine
+    .filter((p) => p.startsWith("sc-domain:") && `.${host}`.endsWith("." + urlHost(p.slice("sc-domain:".length))))
+    .sort((a, b) => b.length - a.length);
+  if (!property) {
+    const prefixes = mine.filter(boundaryFor(siteUrl));
+    throw new Error(prefixes.length
+      ? `"${siteUrl}" needs a domain property in Search Console, and this account has only ${prefixes.join(" and ")}, which each count one spelling of the address. Use one of those as siteUrl, or add the domain property.`
+      : `No Search Console property of this account contains ${host}. Call list_sites to see which ones it has.`);
+  }
+  found.set(siteUrl, { at: Date.now(), property });
+  return property;
+}
+
+/** Refuse an address of another site on the shared property, before anything is asked or changed there. */
+export function assertOnSite(siteUrl: string, url: string): void {
+  const host = oneHost(siteUrl);
+  if (host && !boundaryFor(siteUrl)(url)) throw new Error(`${url} is not on ${host}. Use the siteUrl of the site it belongs to.`);
+}
+
+/** The sitemaps submitted for a site. Those of its neighbours on the same property are left out. */
+export async function submittedSitemaps(siteUrl: string, signal?: AbortSignal): Promise<searchconsole_v1.Schema$WmxSitemap[]> {
+  const gsc = await gscClient();
+  const res = await gsc.sitemaps.list({ siteUrl: await propertyFor(siteUrl) }, { signal });
+  const all = res.data.sitemap ?? [];
+  return oneHost(siteUrl) ? all.filter((s) => s.path && boundaryFor(siteUrl)(s.path)) : all;
 }
 
 /** YYYY-MM-DD for `n` days before today in Pacific time, the zone Search Console dates use. */
@@ -116,6 +159,10 @@ export async function runSearchAnalytics(
   args: SearchAnalyticsArgs,
   signal?: AbortSignal
 ): Promise<searchconsole_v1.Schema$SearchAnalyticsQueryResponse> {
+  const host = oneHost(args.siteUrl);
+  if (host && args.aggregationType === "byProperty") {
+    throw new Error(`Google cannot add up by property for one site of a domain. Leave out aggregationType, or use the domain property as siteUrl.`);
+  }
   const gsc = await gscClient();
   const dimensions = args.dimensions ?? [];
   // `scope` is newer than the types of @googleapis/searchconsole.
@@ -130,11 +177,15 @@ export async function runSearchAnalytics(
   if (args.scope) requestBody.scope = args.scope;
   if (args.aggregationType) requestBody.aggregationType = args.aggregationType;
   if (args.dataState) requestBody.dataState = args.dataState;
-  if (args.dimensionFilters?.length) {
+  const filters = [
+    ...(args.dimensionFilters ?? []),
+    ...(host ? [{ dimension: "page" as const, operator: "includingRegex" as const, expression: `^https?://(www\\.)?${host.replace(/[^a-z0-9-]/g, "\\$&")}/` }] : []),
+  ];
+  if (filters.length) {
     requestBody.dimensionFilterGroups = [
       {
         groupType: "and",
-        filters: args.dimensionFilters.map((f) => ({
+        filters: filters.map((f) => ({
           dimension: f.dimension,
           operator: f.operator ?? "equals",
           expression: f.expression,
@@ -142,7 +193,7 @@ export async function runSearchAnalytics(
       },
     ];
   }
-  const res = await gsc.searchanalytics.query({ siteUrl: args.siteUrl, requestBody }, { signal });
+  const res = await gsc.searchanalytics.query({ siteUrl: await propertyFor(args.siteUrl), requestBody }, { signal });
   return res.data;
 }
 

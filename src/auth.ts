@@ -382,7 +382,6 @@ export const NO_SIGN_IN =
 export type SetupState =
   | "needs_oauth_client"
   | "needs_login"
-  | "needs_pagespeed_key"
   | "ready";
 
 /** Where the user is in onboarding, plus a one-line next step. */
@@ -402,7 +401,7 @@ export function setupState(): { state: SetupState; nextStep: string } {
   }
   if (!pageSpeedKeySet()) {
     return {
-      state: "needs_pagespeed_key",
+      state: "ready",
       nextStep:
         "Ready. Optional: a free Google key adds page speed (run `searchlight pagespeed-key <key>`; page_speed has the steps).",
     };

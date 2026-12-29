@@ -1,7 +1,9 @@
+import { propertyFor, submittedSitemaps } from "../gsc.js";
+import { oneHost, siteDomainName } from "../util/web.js";
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { setupEnabled } from "../auth.js";
-import { listProperties, gaErrorMessage } from "../ga.js";
+import { listProperties, gaErrorMessage, measures } from "../ga.js";
 import {
   listGaAccounts,
   createGa4Property,
@@ -11,17 +13,16 @@ import {
 import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
 
 function siteToHttps(siteUrl: string): string {
-  if (siteUrl.startsWith("sc-domain:")) return `https://${siteUrl.slice("sc-domain:".length)}/`;
-  return siteUrl;
+  const domain = siteDomainName(siteUrl);
+  return domain ? `https://${domain}/` : siteUrl;
 }
 
-function siteDomain(siteUrl: string): string {
-  const host = siteUrl.startsWith("sc-domain:")
-    ? siteUrl.slice("sc-domain:".length)
-    : URL.canParse(siteUrl)
-      ? new URL(siteUrl).host
-      : siteUrl;
-  return host.toLowerCase().replace(/^www\./, "");
+/** One site of a domain is read through a domain property, so that is what has to be verified. */
+function toVerify(siteUrl: string, method?: string): string {
+  const host = oneHost(siteUrl);
+  if (!host) return siteUrl;
+  if (method && !method.startsWith("DNS")) throw new Error(`"${siteUrl}" needs a domain property, and Google verifies those by a DNS record only. Leave out the method.`);
+  return `sc-domain:${host}`;
 }
 
 export const register: ToolModule = (server, ctx) => {
@@ -39,14 +40,14 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        const domain = siteDomain(resolved);
         const gaps: string[] = [];
 
         // GSC ownership: present in list_sites => owned/verified.
         const gsc = await ctx.gsc();
         const sites = await gsc.sites.list();
+        const property = await propertyFor(resolved).catch(() => resolved);
         const gscVerified = (sites.data.siteEntry ?? []).some(
-          (s) => s.siteUrl === resolved && s.permissionLevel !== "siteUnverifiedUser"
+          (s) => s.siteUrl === property && s.permissionLevel !== "siteUnverifiedUser"
         );
         if (!gscVerified) gaps.push("Site not verified in Search Console — add + verify it.");
 
@@ -55,7 +56,7 @@ export const register: ToolModule = (server, ctx) => {
         let gaConnected = true;
         try {
           const props = await listProperties();
-          const hit = props.find((p) => p.urls.some((u) => siteDomain(u) === domain || siteDomain(u).endsWith("." + domain)));
+          const hit = props.find((p) => measures(p, resolved));
           if (hit) ga4 = { propertyId: hit.propertyId, displayName: hit.displayName };
         } catch (e) {
           gaConnected = false;
@@ -67,8 +68,7 @@ export const register: ToolModule = (server, ctx) => {
         // Sitemap submitted?
         let sitemapSubmitted = false;
         try {
-          const sm = await gsc.sitemaps.list({ siteUrl: resolved });
-          sitemapSubmitted = (sm.data.sitemap ?? []).length > 0;
+          sitemapSubmitted = (await submittedSitemaps(resolved)).length > 0;
         } catch {
           /* ignore */
         }
@@ -148,7 +148,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await getVerificationToken(resolved, method));
+        return ok(await getVerificationToken(toVerify(resolved, method), method));
       } catch (e) {
         return fail(e);
       }
@@ -168,7 +168,9 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await verifySite(resolved, method));
+        const property = toVerify(resolved, method);
+        const result = await verifySite(property, method);
+        return ok({ ...result, ...(property !== resolved && { next: `Ownership is proven. In Search Console, add ${oneHost(resolved)} as a property of type Domain, if it is not in list_sites yet. "${resolved}" then reads from it.` }) });
       } catch (e) {
         return fail(e);
       }

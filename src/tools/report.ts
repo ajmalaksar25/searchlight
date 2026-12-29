@@ -1,3 +1,4 @@
+import { siteName } from "../util/web.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,7 +27,7 @@ function reportsDir(): string {
  * are kept apart by a short code, so one client's report never lands on another's.
  */
 export function reportName(siteUrl: string, { startDate, endDate }: { startDate: string; endDate: string }): string {
-  const site = siteUrl.replace(/^sc-domain:|^https?:\/\//g, "").replace(/\/+$/, "").replace(/[^a-z0-9.-]+/gi, "-");
+  const site = siteName(siteUrl).replace(/[^a-z0-9.-]+/gi, "-");
   const code = siteUrl.startsWith("sc-domain:") ? "" : `-${createHash("sha256").update(siteUrl).digest("hex").slice(0, 6)}`;
   const wholeMonth = startDate.endsWith("-01") && startDate.slice(0, 7) === endDate.slice(0, 7) && new Date(Date.parse(endDate) + 86_400_000).getUTCDate() === 1;
   return `${site}${code}-${wholeMonth ? startDate.slice(0, 7) : `${startDate}-to-${endDate}`}`;
@@ -139,7 +140,7 @@ export const register: ToolModule = (server, ctx) => {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const data = await collectReport(resolved, { month, days });
         const profile = loadProfile(resolved);
-        const host = resolved.replace(/^sc-domain:|^https?:\/\//g, "").replace(/\/$/, "");
+        const host = siteName(resolved);
         const ask = [
           !profile.client && "The client's name (client_profile), or the report uses the domain.",
           !profile.preparedBy && "Whose name goes on the report (client_profile).",

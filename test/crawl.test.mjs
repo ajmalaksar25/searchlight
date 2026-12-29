@@ -345,3 +345,20 @@ test("a crawl that gets nowhere says to allow more time", async () => {
   for (let i = 0; i < 3; i++) notes.push((await crawlSite(url, { timeBudgetMs: 60 })).note);
   assert.ok(notes.some((n) => /timeBudgetSeconds/.test(n)), notes.join(" / "));
 });
+
+test("a page that drops one connection is asked again before it is called broken", async () => {
+  const asked = {};
+  const drops = (times) => (req, res) => {
+    asked[req.url] = (asked[req.url] ?? 0) + 1;
+    if (asked[req.url] <= times) return req.socket.destroy();
+    res.writeHead(200, { "content-type": "text/html" }).end("ok");
+  };
+  const url = await site({ "/": '<a href="/once">a</a><a href="/dead">b</a>', "/once": drops(1), "/dead": drops(Infinity) });
+  let p;
+  for (let i = 0; i < 6 && !p?.done; i++) p = await crawlSite(url, { maxPages: 1 }); // also across separate calls
+  assert.equal(p.done, true);
+  assert.equal(loadCrawl(url)[`${url}once`].status, 200);
+  assert.deepEqual(siteAuditRule(url, "status:error").pages.map((p) => p.url), [`${url}dead`]);
+  assert.equal(asked["/once"], 2);
+  assert.ok(asked["/dead"] >= 2);
+});

@@ -6,7 +6,8 @@ const childProcess = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const { auth } = require("@googleapis/searchconsole"); // every @googleapis package shares this client
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "searchlight-test-"));
+// SEARCHLIGHT_TEST_HOME: a second copy that shares the data of the first.
+const home = process.env.SEARCHLIGHT_TEST_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "searchlight-test-"));
 process.env.SEARCHLIGHT_HOME = home;
 process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = "test-client";
 process.env.SEARCHLIGHT_OAUTH_CLIENT_SECRET = "test-secret";
@@ -30,6 +31,11 @@ childProcess.spawn = (command, args) => {
   setImmediate(() => (child.emit("spawn"), child.emit("close", 0)));
   return child;
 };
+
+// The crawler waits between requests to spare a real server. There is none here.
+const timers = require("node:timers/promises");
+const wait = timers.setTimeout;
+timers.setTimeout = (ms, ...rest) => wait(Math.min(ms, 1), ...rest);
 require("node:module").syncBuiltinESMExports();
 
 module.exports = { home, tokenPath, signIn, state };
