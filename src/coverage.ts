@@ -12,8 +12,10 @@ const COVERAGE_UA = "searchlight coverage crawler";
  * See SPEC §7.
  */
 export const URL_INSPECTION_DAILY_QUOTA = 2000;
-const STALE_MS = 30 * 86400000; // re-inspect a URL after 30 days
-const CANDIDATE_TTL_MS = 86400000; // refresh the candidate list after 24h
+const DAY_MS = 86400000;
+const FRESH_MS = 3600000; // never inspect twice within the hour, so a run with maxAgeDays 0 can be resumed
+export const DEFAULT_MAX_AGE_DAYS = 30; // re-inspect a URL after this long
+const CANDIDATE_TTL_MS = DAY_MS; // refresh the candidate list after 24h
 const CANDIDATE_CAP = 50000;
 
 export interface InspectionRecord {
@@ -151,8 +153,15 @@ interface SiteMeta {
   lastInspectRefresh?: string;
 }
 
-/** Advance the crawl by up to `maxUrls`, within today's quota. Resumable. */
-export async function refreshCoverage(siteUrl: string, maxUrls = 100): Promise<RefreshProgress> {
+/**
+ * Advance the crawl by up to `maxUrls`, within today's quota. Resumable. Inspects new URLs first, then every cached
+ * one older than `maxAgeDays`, also when it has left the sitemap and analytics: its old answer still counts in the report.
+ */
+export async function refreshCoverage(
+  siteUrl: string,
+  maxUrls = 100,
+  maxAgeDays = DEFAULT_MAX_AGE_DAYS
+): Promise<RefreshProgress> {
   const meta = readSiteJson<SiteMeta>(siteUrl, "meta.json", {});
   let candidates = readSiteJson<string[]>(siteUrl, "candidates.json", []);
   let candidatesRefreshed = false;
@@ -169,10 +178,10 @@ export async function refreshCoverage(siteUrl: string, maxUrls = 100): Promise<R
 
   const cache = loadCoverage(siteUrl);
   const now = Date.now();
-  const pending = candidates.filter((u) => {
-    const rec = cache[u];
-    return !rec || now - Date.parse(rec.inspectedAt) > STALE_MS;
-  });
+  const age = (u: string) => (cache[u] ? now - Date.parse(cache[u].inspectedAt) : Infinity);
+  const pending = [...new Set([...candidates, ...Object.keys(cache)])]
+    .filter((u) => age(u) > Math.max(maxAgeDays * DAY_MS, FRESH_MS))
+    .sort((a, b) => (age(a) === age(b) ? 0 : age(b) - age(a)));
 
   const remaining = Math.max(0, URL_INSPECTION_DAILY_QUOTA - quotaUsedToday(siteUrl));
   const budget = Math.min(maxUrls, remaining, pending.length);

@@ -203,7 +203,11 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
       if (k !== normKey(r.url)) inDegree.set(k, (inDegree.get(k) ?? 0) + 1); // a self-link doesn't un-orphan a page
     }
   }
+  const files = new Set(
+    records.filter((r) => r.contentType && !r.contentType.includes("text/html")).map((r) => normKey(r.url))
+  );
   const mostLinked = [...inDegree.entries()]
+    .filter(([url]) => !files.has(url))
     .map(([url, inLinks]) => ({ url, inLinks }))
     .sort((a, b) => b.inLinks - a.inLinks)
     .slice(0, 10);

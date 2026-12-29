@@ -90,13 +90,22 @@ export const register: ToolModule = (server, ctx) => {
           .max(2000)
           .optional()
           .describe("Max URLs to inspect this run (per site). Default 100 (bounded by remaining quota)."),
+        maxAgeDays: z
+          .number()
+          .min(0)
+          .max(365)
+          .optional()
+          .describe(
+            "Inspect again what was last inspected more than this many days ago. Default 30. " +
+              "Pass 0 after a fix or before snapshot_baseline, so before and after are both today's answers from Google."
+          ),
         allSites: z
           .boolean()
           .optional()
           .describe("Refresh every accessible property instead of one (ignores siteUrl). Default false."),
       },
     },
-    async ({ siteUrl, maxUrls, allSites }) => {
+    async ({ siteUrl, maxUrls, maxAgeDays, allSites }) => {
       try {
         if (allSites) {
           const gsc = await ctx.gsc();
@@ -105,7 +114,7 @@ export const register: ToolModule = (server, ctx) => {
           const results = [];
           for (const site of sites) {
             try {
-              results.push(await refreshCoverage(site, maxUrls ?? 100));
+              results.push(await refreshCoverage(site, maxUrls, maxAgeDays));
             } catch (e) {
               results.push({ siteUrl: site, error: e instanceof Error ? e.message : String(e) });
             }
@@ -113,7 +122,7 @@ export const register: ToolModule = (server, ctx) => {
           return ok({ sitesCrawled: results.length, results });
         }
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await refreshCoverage(resolved, maxUrls ?? 100));
+        return ok(await refreshCoverage(resolved, maxUrls, maxAgeDays));
       } catch (e) {
         return fail(e);
       }

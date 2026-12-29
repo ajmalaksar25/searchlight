@@ -293,3 +293,16 @@ test("a half-done new crawl neither calls unvisited pages fixed nor replaces the
   await crawlSite(url);
   assert.equal(siteAuditCompare(url, "status:4xx").pages[0].change, "stillOpen");
 });
+
+test("the most-linked list holds pages, not files such as calendar downloads", () => {
+  const url = "https://files.test/";
+  const rec = (path, contentType, internalLinks = []) => [url + path, {
+    url: url + path, finalUrl: url + path, status: 200, contentType, title: path, redirectChain: [], internalLinks, hreflang: [], schemaInvalid: 0,
+  }];
+  writeSiteJson(url, "crawl.json", Object.fromEntries([
+    rec("", "text/html", [url + "event.ics", url + "a"]),
+    rec("a", "text/html; charset=utf-8", [url + "event.ics"]),
+    rec("event.ics", "text/calendar"),
+  ]));
+  assert.deepEqual(siteAudit(url).graph.mostLinked.map((p) => p.url), ["https://files.test/a"]);
+});
