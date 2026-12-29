@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
  * either the user-global skills dir (default) or the current project's.
  */
 export function installSkill(opts: { here?: boolean } = {}): { target: string; files: string[] } {
-  const src = fileURLToPath(new URL("../skill", import.meta.url));
+  const src = fileURLToPath(new URL("../plugin/skills/searchlight", import.meta.url));
   if (!fs.existsSync(src)) {
     throw new Error(
       `Bundled skill not found at ${src}. Reinstall @ajmalaksar/searchlight, or run from the package root.`

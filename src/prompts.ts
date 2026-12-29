@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 /**
- * What an assistant needs to know when it has only this server: chat apps never see skill/SKILL.md. Sent once, on
+ * What an assistant needs to know when it has only this server: chat apps never see the skill. Sent once, on
  * connect, so it stays short. The prompts below are the jobs people come back for, listed in the app's own menu.
  */
 export const INSTRUCTIONS = `Searchlight checks how a website does in Google and in AI answers, says what to fix, and shows whether it helped.

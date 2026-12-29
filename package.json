@@ -9,7 +9,7 @@
   },
   "files": [
     "dist",
-    "skill",
+    "plugin/skills",
     "licenses",
     "bundled-client.json",
     "bundled-keys.json",
@@ -31,7 +31,7 @@
     "start": "node dist/index.js serve",
     "keys:sync": "node scripts/sync-keys.mjs",
     "test": "npm run build && node --test",
-    "version": "node scripts/sync-version.mjs && git add .claude-plugin/plugin.json server.json",
+    "version": "node scripts/sync-version.mjs && git add plugin/.claude-plugin/plugin.json server.json",
     "prepublishOnly": "npm run build"
   },
   "keywords": [

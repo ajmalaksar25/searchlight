@@ -339,7 +339,7 @@ names; the `SEARCHLIGHT_*` equivalents above are preferred and take precedence.
 The published tarball (the `files` allowlist) contains only:
 
 - `dist/` — the compiled server and CLI (`dist/index.js` is the `searchlight` bin)
-- `skill/` — the `/searchlight` agent skill installed by `skill install`
+- `plugin/skills/` — the `/searchlight` agent skill installed by `skill install`
 - `bundled-client.json` — the optional bundled OAuth client (so most users can skip Google Cloud setup)
 - `bundled-keys.json` — the optional bundled PageSpeed / CrUX API keys
 - `README.md`
