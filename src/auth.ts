@@ -237,6 +237,25 @@ export interface PendingLogin {
 
 let pending: Promise<PendingLogin> | null = null;
 
+const PRIVACY_URL = "https://searchlight.ajmalaksar.com/privacy";
+/** Shown before the sign-in; Google asks for a clear privacy notice inside the app. */
+export const PRIVACY_NOTICE =
+  "Google sends your data straight to this computer. Searchlight's makers never receive it. " +
+  `The AI app you use reads the results you ask for. Privacy policy: ${PRIVACY_URL}`;
+
+/** The page Google sends the browser back to. */
+function callbackPage(error?: string): string {
+  const [title, text] = error
+    ? ["Searchlight is not connected", `Google answered: ${error.replace(/[^\w .-]/g, "")}. Go back to your AI app to try again.`]
+    : ["Searchlight is connected", "You can close this tab and go back to your AI app."];
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#16140f;color:#fff;font:18px/1.55 system-ui,sans-serif}
+main{max-width:33rem;padding:2rem}h1{font-size:2.5rem;line-height:1.1;margin:0 0 1rem}h2{font-size:1.125rem;margin:2.5rem 0 .25rem;color:#ffcf24}p{margin:0 0 .75rem}a{color:#ffcf24}</style>
+<main><h1>${title}</h1><p>${text}</p>
+<h2>Your data</h2><p>Google sends it straight to this computer. Searchlight's makers never receive it. The AI app you use reads the results you ask for.</p>
+<p><a href="${PRIVACY_URL}">Read the privacy policy</a> or <a href="https://myaccount.google.com/connections">remove access</a> at any time.</p></main></html>`;
+}
+
 /**
  * Start a browser sign-in using a localhost loopback redirect, or join the one
  * already waiting. Logs go to stderr only (stdout is the MCP channel).
@@ -283,11 +302,7 @@ async function beginLogin(): Promise<PendingLogin> {
       // Settle once the page is delivered, because settling closes the server.
       res.on("close", () => (code && !err ? resolve(code) : reject(new Error(err ?? "No authorization code returned"))));
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.end(
-        code && !err
-          ? "<h2>Searchlight connected &#10003;</h2><p>You can close this tab.</p>"
-          : `<h2>Authorization failed: ${err ?? "no code"}</h2><p>You can close this tab.</p>`
-      );
+      res.end(callbackPage(code && !err ? undefined : (err ?? "no code")));
     });
   });
 
@@ -298,6 +313,7 @@ async function beginLogin(): Promise<PendingLogin> {
   });
   done.catch(() => {}); // whoever awaits `done` still sees the error
 
+  console.error("\n" + PRIVACY_NOTICE);
   console.error("\nOpening your browser for Google sign-in...");
   console.error("If it does not open, paste this URL into your browser:\n");
   console.error(authUrl + "\n");
