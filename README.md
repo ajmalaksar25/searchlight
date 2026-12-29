@@ -112,6 +112,7 @@ These also appear as ready-made prompts in apps that show them.
 | To know if AI answers show you | *How often do Google's AI answers show us, and on which pages?* |
 | Something to write about | *What should we publish next? We make wedding cakes in Leeds.* |
 | Better titles | *Improve this page for the people who search for it: …* |
+| A starting point | *Freeze a baseline of www.example.com, without our other subdomains, before we change anything.* |
 | Proof that a fix worked | *Compare the site with how it was before we fixed it.* |
 
 ---
@@ -236,11 +237,13 @@ numbers at all; for those, `ga_report` with the preset `ai_assistants` counts th
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
-canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text) you can share as Markdown.
+canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images)
+you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
 what to fix and the pages linking to it, paged by `offset`.
 For before and after: fix, run `crawl_site` with `reset: true`, then `site_audit` with `compare: true`
-for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this.
+for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. If the two crawls read
+different pages, it says not to compare the grades.
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
@@ -249,7 +252,13 @@ them by index status.
 
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
 freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
-what improved — which issues resolved, which are new, and how score and traffic moved.
+what improved — which issues resolved, which are new, and how score and traffic moved. Finish a `crawl_site` first and
+the baseline also holds how many pages each check affects, such as pages without a canonical address.
+
+**One site of a domain:** a domain property mixes every subdomain in one result. Write the site as
+`host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,
+search numbers and baselines. `host:shop.example.com` does the same for a shop. When a result does mix several sites, it
+says so and names them. The daily limit on index checks is Google's, per property, so the sites of one domain share it.
 
 ---
 
