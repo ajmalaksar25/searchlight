@@ -17,6 +17,8 @@ export interface SpeedResult {
     tbtMs: number | null;
     fcpMs: number | null;
   };
+  /** What the lab test counted as the main content, and where the time until it was drawn went. */
+  lcpElement: { snippet: string; selector: string; phases: Record<string, number> } | null;
   field: {
     hasData: boolean;
     overall: string | null;
@@ -78,6 +80,16 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
     fcpMs: num("first-contentful-paint"),
   };
 
+  const lcpItems: any[] = audits["lcp-breakdown-insight"]?.details?.items ?? [];
+  const node = lcpItems.find((i) => i.type === "node");
+  const phases: Record<string, number> = Object.fromEntries(
+    (lcpItems.find((i) => i.type === "table")?.items ?? []).map((i: any) => [i.subpart, Math.round(i.duration)])
+  );
+  const lcpElement = node ? { snippet: String(node.snippet), selector: String(node.selector), phases } : null;
+  // No download of its own means text: it was in the HTML and still came late.
+  const lateText =
+    lcpElement && !("resourceLoadDuration" in phases) && lab.lcpMs != null && lab.fcpMs != null && lab.lcpMs > lab.fcpMs * 1.5;
+
   // Lighthouse "opportunities" (audits with estimated ms savings), biggest first.
   const opportunities: { id: string; title: string; savingsMs: number }[] = [];
   for (const [id, a] of Object.entries<any>(audits)) {
@@ -114,8 +126,11 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
     const v = verdict("lcp", lcpVal);
     if (v !== "good")
       add(v, "cwv:lcp", `Largest Contentful Paint is slow (${(lcpVal / 1000).toFixed(1)}s, from ${src})`,
-        "LCP is how long until the main content appears. Slow loads lose visitors and hurt ranking.",
-        "Optimize the largest image/hero (compress, preload), reduce render-blocking CSS/JS, and use a CDN.");
+        "LCP is how long until the main content appears. Slow loads lose visitors and hurt ranking." +
+          (lcpElement ? ` In the lab test the main content was ${lcpElement.snippet}` : ""),
+        lateText
+          ? "That is text, and other parts of the page were drawn long before it. Check whether it starts hidden (an entrance animation from opacity 0, or a script that shows it) and make it visible from the first paint."
+          : "Optimize the largest image/hero (compress, preload), reduce render-blocking CSS/JS, and use a CDN.");
   }
   if (hasData && inp != null) {
     const v = verdict("inp", inp);
@@ -139,5 +154,5 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
       top ? `Biggest wins: ${top}.` : "Work through the PageSpeed Insights opportunities for this URL.");
   }
 
-  return { url, strategy, fetchedAt: new Date().toISOString(), lab, field, opportunities: topOpps, findings };
+  return { url, strategy, fetchedAt: new Date().toISOString(), lab, lcpElement, field, opportunities: topOpps, findings };
 }
