@@ -188,6 +188,9 @@ It always confirms before any provisioning, code edit, sitemap submit, or deploy
 
 ## Tools
 
+To look before you install, [open Searchlight on Glama](https://glama.ai/mcp/servers/ajmalaksar25/searchlight). You can
+browse every tool there, see its quality score and test it in the [MCP Inspector](https://glama.ai/mcp/inspector).
+
 | For | Tools |
 |---|---|
 | Your sites | `list_sites`, `use_site`, `get_active_site`, `set_default_site`, `account_overview` (all sites, what moved) |
