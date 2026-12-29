@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveAlias, normalizeSite, defaultSite, siteDir } from "../dist/config.js";
+import fs from "node:fs";
+import "../test-support/fake-google.cjs"; // a temporary SEARCHLIGHT_HOME
+
+const { resolveAlias, normalizeSite, defaultSite, siteDir } = await import("../dist/config.js");
 
 const cfg = {
   defaultSite: undefined,
@@ -39,4 +42,11 @@ test("defaultSite prefers config over nothing", () => {
 test("siteDir is stable and namespaced per property", () => {
   assert.equal(siteDir("sc-domain:example.com"), siteDir("sc-domain:example.com"));
   assert.notEqual(siteDir("sc-domain:example.com"), siteDir("https://shop.example.com/"));
+});
+
+test("a site saved by 0.1 without its slash keeps its crawls and snapshots", () => {
+  const old = siteDir("https://legacy.test"); // the folder 0.1 used
+  assert.notEqual(siteDir("https://legacy.test/"), old);
+  fs.mkdirSync(old, { recursive: true });
+  assert.equal(siteDir("https://legacy.test/"), old);
 });

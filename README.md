@@ -19,7 +19,7 @@ your site, tells you in plain English what to fix, and writes the monthly report
 
 </div>
 
-<img src="https://raw.githubusercontent.com/ajmalaksar25/searchlight/main/assets/sample-report.png" alt="Sample client report for a made-up bakery: a short summary, clicks per day, and what changed since last month" width="640">
+<img src="https://raw.githubusercontent.com/ajmalaksar25/searchlight/main/assets/sample-report.png" alt="Sample client report for a made-up bakery: every visit from Google is one dot, set out by day, with the work that was done marked below the days" width="640">
 
 *A report from `client_report`, for a made-up bakery.*
 
@@ -46,6 +46,13 @@ your site, tells you in plain English what to fix, and writes the monthly report
 /plugin install searchlight --marketplace ajmalaksar25/searchlight
 ```
 
+It only reads. To let it make changes too (submit or delete sitemaps, verify a site, create a GA4 property), add this to
+`~/.claude/settings.json`, restart Claude Code and sign in again:
+
+```json
+{ "env": { "SEARCHLIGHT_ENABLE_SETUP": "1" } }
+```
+
 ### Codex, Cursor, VS Code and other MCP clients
 
 Needs [Node.js](https://nodejs.org) 20.18.1 or later.
@@ -61,7 +68,7 @@ Needs [Node.js](https://nodejs.org) 20.18.1 or later.
 }
 ```
 
-Add `"--setup"` after `"serve"` to let it submit sitemaps, verify a site and create a GA4 property, always after asking
+Add `"--setup"` after `"serve"` to let it submit or delete sitemaps, verify a site and create a GA4 property, always after asking
 you. Without it, Searchlight only reads.
 
 ### Only the command line
@@ -172,9 +179,11 @@ It always confirms before any provisioning, code edit, sitemap submit, or deploy
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
 | Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
 
-**`client_report`** writes one HTML file that opens in any browser and prints to PDF: a short summary, clicks and what
-changed, business results from Analytics, the work you logged, searches, pages, AI answers, the site's health and the
-next steps. `client_profile` and `work_log` hold what it needs to know about each client.
+**`client_report`** writes one HTML file that opens in any browser and prints to PDF: a short summary, every visit
+from Google as a dot on its day with the work you did marked below, who already knew the name and who was new, where
+they arrived, business results from Analytics, AI answers and the next steps. It never writes over a report that is
+already there, and says what it could not measure instead of printing a zero. `client_profile` and `work_log` hold what
+it needs to know about each client.
 
 **`keyword_ideas`** asks Google's autocomplete what people type around your topics, per country, and lists the
 phrases none of your crawled pages target. It has no search volumes; nothing here does without a paid source.
@@ -200,11 +209,11 @@ for fixed, new and still-open pages per rule. The crawl that `reset` replaced is
 
 **Coverage report** reconstructs the "Page indexing" report the GSC API won't export in bulk:
 it gathers candidate URLs from sitemaps and analytics, inspects them within the 2,000/day
-per-property quota (resumable), caches the results under `~/.searchlight/sites/`, and buckets
+per-property quota (resumable, and never the same page twice within an hour), caches the results under `~/.searchlight/sites/`, and buckets
 them by index status.
 
 **Baseline & progress** (`snapshot_baseline` → … fix … → `snapshot_baseline` → `progress_report`)
-freeze a site's health on a given day, then diff two days into a plain-English before→after of
+freeze a site's health at a moment (nothing is overwritten, also not on the same day), then diff two of them into a plain-English before→after of
 what improved — which issues resolved, which are new, and how score and traffic moved.
 
 ---

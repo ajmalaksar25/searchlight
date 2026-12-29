@@ -8,7 +8,7 @@ import {
 import { loadCoverage, bucketCoverage } from "./coverage.js";
 import { addSitemap, boundaryFor, loadCrawl } from "./crawl.js";
 import type { Steps } from "./platforms.js";
-import { candidateHosts, hostOf, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
+import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
 import { normKey, robotsBlocks } from "./util/web.js";
 import { blockedCrawlers } from "./aicrawlers.js";
 import { aiTotals } from "./aitraffic.js";
@@ -150,12 +150,21 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     robotsBodies[host] = rb.body;
     readableSitemaps.push(...readable);
     sitemapRedirects ||= redirects;
-    if ([400, 401, 403].includes(rb.status) || rb.status >= 500) {
+    if (rb.status === 401 || rb.status === 403) {
+      findings.push({
+        id: `robots:${host}`,
+        severity: "info",
+        title: `robots.txt on ${host} is refused (HTTP ${rb.status})`,
+        why: "Google treats this as if there were no robots.txt, so it may still read the whole site. Any rules in the file are not seen, though.",
+        whatToDo: `Nothing, if you have no rules. Otherwise make https://${host}/robots.txt open for everyone.`,
+        technical: `Status ${rb.status} on robots.txt for ${host}.`,
+      });
+    } else if (rb.status === 429 || rb.status >= 500) {
       findings.push({
         id: `robots:${host}`,
         severity: "critical",
         title: `robots.txt on ${host} returns HTTP ${rb.status}`,
-        why: `Google reads robots.txt before crawling. A ${rb.status} here is a broken response, and Google may treat ${host} as un-crawlable — this is the kind of 'critical crawl error' Search Console warns about.`,
+        why: `Google reads robots.txt before crawling. While it answers ${rb.status}, Google stops reading ${host}, and pages can drop out of search if it lasts.`,
         whatToDo: `Make https://${host}/robots.txt return 200 (an empty 'User-agent: *' / 'Allow: /' is fine), or remove the subdomain if unused.`,
         technical: `Status ${rb.status} on robots.txt for ${host}.`,
       });
@@ -349,7 +358,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   }
 
   // --- who robots.txt keeps out ---
-  const primaryHost = hosts[0];
+  const primaryHost = await liveHost(hosts);
   const access = blockedCrawlers(robotsBodies[primaryHost] ?? "");
   if (access.googleBlocked) {
     findings.push({

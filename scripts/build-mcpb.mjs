@@ -84,7 +84,7 @@ const manifest = {
     allow_changes: {
       type: "boolean",
       title: "Allow changes in Search Console",
-      description: "Lets Claude submit sitemaps and tell Bing about new pages, after asking you. Off: Searchlight only reads.",
+      description: "Lets Claude submit and delete sitemaps in Search Console and tell Bing about new pages, after asking you. Off: Searchlight only reads.",
       default: false,
       required: false,
     },

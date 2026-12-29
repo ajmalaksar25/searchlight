@@ -6,7 +6,8 @@ import {
   runReport,
   gaErrorMessage,
   listMeasurementIds,
-  resolvePropertyForSite,
+  matchProperty,
+  noProperty,
 } from "../ga.js";
 import { gtagSnippet } from "../provision.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
@@ -114,13 +115,13 @@ export const register: ToolModule = (server, ctx) => {
         let displayName: string | undefined;
         if (!resolvedPropertyId) {
           const { siteUrl: site } = ctx.resolveSite(siteUrl);
-          const prop = await resolvePropertyForSite(site);
+          const { property: prop, candidates } = await matchProperty(site);
           if (!prop) {
             return ok({
               site,
               found: false,
               hint:
-                "No GA4 property matched this site's URL. Run ga_list_properties to see what exists, pass an " +
+                noProperty(candidates) + " Run ga_list_properties to see what exists, pass an " +
                 "explicit propertyId, or create one with create_ga4_property (setup mode).",
             });
           }

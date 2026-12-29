@@ -276,6 +276,9 @@ async function beginLogin(): Promise<PendingLogin> {
 async function finishLogin(client: OAuth2Client, code: string): Promise<LoginResult> {
   const { tokens } = await client.getToken(code);
   saveToken(tokens);
+  // The sign-in works, so keep its client: the file named in Claude Desktop's settings may be deleted or moved.
+  const file = env("OAUTH_CREDENTIALS");
+  if (file && readClientFile(file) && !(env("OAUTH_CLIENT_ID") && env("OAUTH_CLIENT_SECRET"))) saveClientFile(file);
 
   const warning = tokens.refresh_token
     ? undefined

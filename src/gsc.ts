@@ -25,6 +25,21 @@ export function lastDays(n: number): { startDate: string; endDate: string } {
   return { startDate: daysAgo(n + 1), endDate: daysAgo(2) };
 }
 
+/**
+ * The last day Search Console has finished counting for a site: usually 2 days ago, sometimes longer. Without this, days
+ * Google is still working on would read as days without visitors.
+ */
+export async function latestFinalDay(siteUrl: string): Promise<string> {
+  const usual = daysAgo(2);
+  const data = await runSearchAnalytics({ siteUrl, startDate: daysAgo(9), endDate: daysAgo(0), dimensions: ["date"], dataState: "all" }).catch(() => null);
+  // The API answers in camelCase; its documentation writes first_incomplete_date.
+  const meta = data?.metadata as { firstIncompleteDate?: string; first_incomplete_date?: string } | undefined;
+  const open = meta?.firstIncompleteDate ?? meta?.first_incomplete_date;
+  if (!open) return usual;
+  const last = new Date(Date.parse(open) - 86_400_000).toISOString().slice(0, 10);
+  return last < usual ? last : usual;
+}
+
 export interface AnalyticsRow {
   keys?: string[] | null;
   clicks?: number | null;

@@ -91,8 +91,8 @@ test("signed out with no inspections, the report and saved snapshot do not inven
   assert.match(d.headline, /robots\.txt/i);
   assert.match(d.headline, /no pages|no .*inspections/i);
   assert.doesNotMatch(d.headline, /0 of 0|blocking your pages/i);
-  const saved = await captureSnapshot(site);
-  const loaded = loadSnapshot(site, saved.date);
+  const { key, snapshot: saved } = await captureSnapshot(site);
+  const loaded = loadSnapshot(site, key);
   assert.equal(loaded.healthScore, null);
   const diff = diffSnapshots(loaded, { ...saved, healthScore: 80, grade: "B" });
   assert.equal(diff.healthScore.change, null);
@@ -120,7 +120,7 @@ test("low indexing without a blocker is visible separately from technical health
   assert.ok(d.healthScore >= 70);
   assert.match(d.headline, /1 of 8/);
   assert.match(d.headline, /no .*block/i);
-  const now = await captureSnapshot(site);
+  const { snapshot: now } = await captureSnapshot(site);
   const old = { ...now, healthScore: 12, grade: "F" };
   delete old.scoreVersion;
   const diff = diffSnapshots(old, now);

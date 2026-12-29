@@ -88,6 +88,7 @@ export function opening(data: ReportData, client: string): { text: string; about
   if (s?.impressions.now) return { about: "shown", text: `Google showed ${client} ${plural(s.impressions.now, "time")} ${inNow}${than(s.impressions)}.` };
   if (s) return { about: "other", text: `Google did not show ${client} ${inNow}.` };
   const h = data.health;
+  if (h && !h.pages) return { about: "other", text: `The ${client} website did not open when we checked it.` };
   return { about: "other", text: h ? `We read ${plural(h.pages, "page")} and found ${h.total ? plural(h.total, "thing") : "nothing"} to put right.` : `${client} in search` };
 }
 
@@ -188,8 +189,8 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
   // --- what it brought the business ---
   if (data.goals.length) {
     section("goals", "What it brought you", `<ul class="figures">${data.goals.map((g) =>
-      `<li><b class="big">${n(g.all.now)}</b><p>${esc(g.label)}<small>${g.all.before === null ? "Not measured before" : `${n(g.all.before)} ${called.inBefore}`}</small><small>${n(g.fromSearch.now)} from search${g.fromSearch.before === null ? "" : `, ${n(g.fromSearch.before)} before`}</small></p></li>`).join("")}</ul>`);
-  }
+      `<li><b class="big">${n(g.all.now)}</b><p>${esc(g.label)}<small>${g.all.before === null ? "Not measured before" : `${n(g.all.before)} ${called.inBefore}`}</small><small>${n(g.fromSearch.now)} from search${g.fromSearch.before === null ? "" : `, ${n(g.fromSearch.before)} before`}</small></p></li>`).join("")}</ul>${data.goalsNotMeasured.length ? `<p class="key after">Not measured: ${esc(data.goalsNotMeasured.map(lower).join(", "))}.</p>` : ""}`);
+  } else if (data.goalsNotMeasured.length) section("goals", "What it brought you", say(`${esc(data.goalsNotMeasured.join(", "))}: not measured in this period.`));
 
   // --- who came, and what they typed ---
   const typed = (rows: ReportRow[]) => (rows.length ? `<ul class="typed">${rows.map((q) => `<li><span>${esc(q.name)}</span><b>${n(q[metric].now)}</b>${was(q[metric].before)}</li>`).join("")}</ul>` : "");
@@ -212,7 +213,7 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
     const unit = unitFor(Math.max(...data.pages.flatMap((p) => [p[metric].now, p[metric].before ?? 0])), 150);
     const rows = data.pages.map((p) => {
       const url = URL.canParse(p.name) ? new URL(p.name) : null;
-      const where = url ? (url.host.replace(/^www\./, "") === site.replace(/^www\./, "").split("/")[0] ? "" : url.host) + readable(url.pathname) : p.name;
+      const where = url ? (url.host.replace(/^www\./, "") === site.replace(/^www\./, "").split("/")[0] ? "" : url.host) + readable(url.pathname + url.search) : p.name;
       const title = where === "/" ? "Home page" : p.title?.split(/\s[|–—]\s/)[0]; // without the site's own name
       const done = work.filter((w) => w.url === p.name).map((w) => ` <i class="no">${w.no}</i>`).join("");
       const { now, before } = p[metric];
@@ -233,11 +234,11 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
       few ? row("Visits from Google", "Someone clicked through to the website", s.clicks) : row("Times Google showed you", "A link to the website was on the page of results", s.impressions),
       s.position.now === null ? "" : row("Usual place in the results", "1 is the top, so lower is better", { now: s.position.now, before: s.position.before }, one),
       ai?.impressions.now ? row("Times in Google's AI answers", ai.clicks.now ? `${n(ai.clicks.now)} led to a visit, counted above as well` : "None led to a visit", ai.impressions) : "",
-      visits?.fromAssistants.now ? row("Visits from ChatGPT and other assistants", "At least. Some hide where a visit came from", visits.fromAssistants) : "",
+      visits?.fromAssistants?.now ? row("Visits from ChatGPT and other assistants", "At least. Some hide where a visit came from", visits.fromAssistants) : "",
     ];
     const not = [
       ai === null ? "Google's numbers on AI answers were not available for this period." : ai.impressions.now ? "" : "Google reported no AI answers that showed this website.",
-      visits === null ? "Visits from ChatGPT and other assistants were not measured." : visits.fromAssistants.now ? "" : "Google Analytics recorded no visits from ChatGPT or other assistants.",
+      !visits?.fromAssistants ? "Visits from ChatGPT and other assistants were not measured." : visits.fromAssistants.now ? "" : "Google Analytics recorded no visits from ChatGPT or other assistants.",
     ].filter(Boolean).join(" ");
     section("seen", "How often you were seen", `<table><thead><tr><td></td><th scope="col">${called.now}</th>${compared ? `<th scope="col">${called.before}</th>` : ""}</tr></thead><tbody>${rows.join("")}</tbody></table>${not ? `<p class="key after">${not}</p>` : ""}`);
   } else section("seen", "How often you were seen", say("Google's search numbers were not available for this report."));
@@ -246,7 +247,9 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
   const h = data.health;
   if (!h) section("health", "The website itself", say("The website's pages were not checked for this report."));
   else {
-    const read = h.done ? `We read all ${plural(h.pages, "page")} we could find.` : `We read ${plural(h.pages, "page")} so far, out of at least ${n(h.known)}.`;
+    const when = h.crawledAt && Date.parse(h.crawledAt) ? `On ${day(h.crawledAt, { day: "numeric", month: "long" })} we` : "We";
+    const read = !h.pages ? `${when} tried ${plural(h.tried, "address", "addresses")} and no page opened.`
+      : h.done ? `${when} read all ${plural(h.pages, "page")} we could find.` : `${when} read ${plural(h.pages, "page")} so far, out of at least ${n(h.known)}.`;
     const items = h.findings.map((f) => {
       const [title, why] = CLIENT_WORDS[f.id] ?? [f.title, f.why];
       return `<li>${f.count ? `<b class="big">${n(f.count)}</b>` : ""}<p>${esc(title)}<small>${esc(why)}</small></p></li>`;
@@ -262,7 +265,8 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
     : "";
 
   const sources = [
-    s ? "A visit is one click on the website in Google's results. Visits, times shown, places and AI answers come from Google Search Console, which is about 2 days behind." : "",
+    s ? "A visit is one click on the website in Google's results. Visits, times shown, places and AI answers come from Google Search Console, which is a few days behind." : "",
+    s && data.hostsLeftOut.length ? `Not counted: ${data.hostsLeftOut.map((h) => h.host).join(", ")}, which asks Google to leave it out and had no visits from search.` : "",
     data.visits ? "Results and visits from assistants come from Google Analytics, which only counts visitors who allow it." : "",
   ].filter(Boolean).join(" ");
 

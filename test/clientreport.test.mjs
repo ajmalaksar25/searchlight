@@ -191,3 +191,90 @@ test("dots stand for a round number when there are many visits", () => {
   assert.equal(svg.match(/h\.01/g).length, 5, "three, a part, and a speck for the empty day");
   assert.equal(tally(3, 5, 1, 10).match(/<circle/g).length, 2, "two that are gone");
 });
+
+const isSearch = (url) => url.includes("/searchAnalytics/query");
+const day = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+
+test("two clients on one host never get each other's Analytics", async () => {
+  const property = (id, path) => ({ name: `properties/${id}`, url: `https://shared.test/${path}` });
+  const all = [property("111", "a/"), property("222", "b/")];
+  const asked = [];
+  fake.state.api = (url) => {
+    if (url.includes("accountSummaries")) return { accountSummaries: [{ propertySummaries: all.map((p) => ({ property: p.name, displayName: p.name })) }] };
+    if (url.includes("/dataStreams")) return { dataStreams: [{ webStreamData: { defaultUri: all.find((p) => url.includes(p.name)).url } }] };
+    if (url.includes(":runReport")) asked.push(url.match(/properties\/(\d+)/)[1]);
+    return {};
+  };
+  const b = await collectReport("https://shared.test/b/", { month: "2026-11" });
+  assert.equal(b.analytics.propertyId, "222");
+  assert.deepEqual([...new Set(asked)], ["222"]);
+  // The whole host fits neither, so it asks instead of guessing.
+  const whole = await collectReport("sc-domain:shared.test", { month: "2026-11" });
+  assert.equal(whole.analytics, null);
+  assert.ok(whole.missing.some((m) => /not clear which.*111.*222/.test(m)));
+});
+
+test("results Analytics keeps back are called unmeasured, not zero", async () => {
+  const site = "https://held.test/";
+  saveProfile(site, { gaPropertyId: "7", goals: [{ event: "order", label: "Orders" }] });
+  fake.state.api = (url, body) => {
+    if (!url.includes(":runReport")) return {};
+    const channels = body.dimensions?.[0]?.name === "sessionDefaultChannelGroup";
+    return {
+      metadata: { subjectToThresholding: true }, dimensionHeaders: body.dimensions, metricHeaders: body.metrics,
+      rows: channels ? [{ dimensionValues: [{ value: "Organic Search" }], metricValues: [{ value: "12" }] }] : [],
+    };
+  };
+  const data = await collectReport(site, { month: "2026-11" });
+  assert.deepEqual(data.goals, []);
+  assert.deepEqual(data.goalsNotMeasured, ["Orders"]);
+  assert.equal(data.visits.fromAssistants, null);
+  assert.match(renderReport(data, loadProfile(site)), /Orders: not measured in this period/);
+  fake.state.api = () => ({});
+  assert.equal((await collectReport(site, { month: "2026-11" })).visits, null, "no visits at all means it was not measuring");
+});
+
+test("days Google is still counting are left out instead of drawn as empty", async () => {
+  fake.state.api = (url, body) => {
+    if (!isSearch(url)) return {};
+    if (body.dataState === "all") return { rows: [], metadata: { firstIncompleteDate: day(4) } };
+    return body.dimensions?.[0] === "date" ? { rows: [{ keys: [body.startDate], clicks: 10, impressions: 100 }] } : { rows: [{ clicks: 70, impressions: 700 }] };
+  };
+  const data = await collectReport("https://late.test/", { days: 7 });
+  assert.equal(data.window.endDate, day(5));
+  assert.equal(data.daily.now.length, 7);
+});
+
+test("a site that is down is in the report", async () => {
+  const site = "https://down.test/";
+  globalThis.fetch = async (url) => new Response("", { status: String(url) === site ? 503 : 404 });
+  try {
+    const { crawlSite } = await import("../dist/crawl.js");
+    await crawlSite(site);
+  } finally {
+    globalThis.fetch = nothing;
+  }
+  const data = await collectReport(site, { month: "2026-11" });
+  assert.deepEqual([data.health.pages, data.health.tried, data.health.findings[0].id], [0, 1, "status:5xx"]);
+  assert.ok(!data.missing.some((m) => /not been crawled/.test(m)));
+});
+
+test("a report never lands on another one", async () => {
+  const one = await call("client_report", { siteUrl: "https://folders.test/a/b/", month: "2026-11", summary: "First" });
+  const two = await call("client_report", { siteUrl: "https://folders.test/a-b/", month: "2026-11", summary: "Second" });
+  const again = await call("client_report", { siteUrl: "https://folders.test/a/b/", month: "2026-11", summary: "Third" });
+  const over = await call("client_report", { siteUrl: "https://folders.test/a/b/", month: "2026-11", summary: "Fourth", replace: true });
+  assert.equal(new Set([one.file, two.file, again.file]).size, 3);
+  assert.equal(over.file, one.file);
+  assert.match(fs.readFileSync(two.file, "utf8"), /Second/);
+  assert.match(fs.readFileSync(one.file, "utf8"), /Fourth/);
+  const week = await call("client_report", { siteUrl: "sc-domain:folders.test", days: 7, summary: "w" });
+  const four = await call("client_report", { siteUrl: "sc-domain:folders.test", days: 28, summary: "m" });
+  assert.notEqual(week.file, four.file);
+});
+
+test("a business name counts only as a whole word", () => {
+  assert.equal(isBrand("party supplies", ["Art"]), false);
+  assert.equal(isBrand("art supplies", ["Art"]), true);
+  assert.equal(isBrand("harbourstreet bakery leeds", ["Harbour Street Bakery"]), true);
+});

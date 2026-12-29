@@ -22,8 +22,10 @@ function readKeys(file: string | URL): BundledKeys {
 
 const savedKeys = (): BundledKeys => ({ ...readKeys(new URL("../bundled-keys.json", import.meta.url)), ...readKeys(KEYS_PATH) });
 
+const KEY = /^[\w-]{30,}$/;
+
 export function savePagespeedKey(key: string): void {
-  if (!/^[\w-]{30,}$/.test(key)) throw new Error("That does not look like a Google API key (about 39 letters and digits, usually starting with AIza).");
+  if (!KEY.test(key)) throw new Error("That does not look like a Google API key (about 39 letters and digits, usually starting with AIza).");
   writeJson(KEYS_PATH, { ...readKeys(KEYS_PATH), pagespeedApiKey: key }, 0o600);
 }
 
@@ -36,12 +38,15 @@ export const PAGESPEED_STEPS = [
   "Until then, https://pagespeed.web.dev measures one page at a time in the browser, without a key.",
 ].join("\n");
 
+/** A key from the settings, unless what is there cannot be one: an option left empty can arrive as "false". */
+const envKey = (name: string) => [env(name)].find((v) => v && !/^(true|false|null|undefined)$/i.test(v));
+
 /** PageSpeed Insights API key. */
 export function pagespeedApiKey(): string | undefined {
-  return env("PAGESPEED_API_KEY") || savedKeys().pagespeedApiKey || undefined;
+  return envKey("PAGESPEED_API_KEY") || savedKeys().pagespeedApiKey || undefined;
 }
 
 /** CrUX API key; the PageSpeed key works for it too. */
 export function cruxApiKey(): string | undefined {
-  return env("CRUX_API_KEY") || savedKeys().cruxApiKey || pagespeedApiKey();
+  return envKey("CRUX_API_KEY") || savedKeys().cruxApiKey || pagespeedApiKey();
 }

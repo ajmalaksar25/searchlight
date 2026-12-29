@@ -73,5 +73,24 @@ export function brandTerms(siteUrl: string, profile = loadProfile(siteUrl)): { t
   return { terms: name.length >= 4 ? [name] : [], guessed: true };
 }
 
-/** "harbour street bakery hours" is a brand search for "harbourstreetbakery": spaces and accents don't count. */
-export const isBrand = (query: string, terms: string[]) => terms.some((t) => squash(t) && squash(query).includes(squash(t)));
+const words = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[\p{M}'’]/gu, "").match(/[\p{L}\p{N}]+/gu) ?? [];
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u; // written without spaces
+
+/**
+ * "harbour street bakery hours" is a brand search for "harbourstreetbakery": spaces and accents don't count. Whole words
+ * do, so the brand "Art" is not in "party supplies". A name of several words may run on: "harbourstreetbakery".
+ */
+export function isBrand(query: string, terms: string[]): boolean {
+  const typed = words(query);
+  return terms.some((term) => {
+    const name = squash(term);
+    if (!name) return false;
+    if (UNSPACED.test(term)) return squash(query).includes(name);
+    const runsOn = words(term).length > 1;
+    return typed.some((_, i) => {
+      let joined = "";
+      for (let j = i; j < typed.length && joined.length < name.length; j++) joined += typed[j];
+      return joined === name || (runsOn && joined.startsWith(name));
+    });
+  });
+}

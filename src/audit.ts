@@ -85,6 +85,19 @@ export function hasRobotsDirective(value: string, directive: "noindex" | "nofoll
   return value.includes(directive) || /(^|,)\s*none\s*(,|$)/.test(value);
 }
 
+/** The part of an X-Robots-Tag header Google obeys: a rule after another crawler's name ("bingbot: noindex") is not for Google. */
+export function rulesForGoogle(header: string | null): string | null {
+  let ours = true;
+  const kept: string[] = [];
+  for (const part of (header ?? "").split(",")) {
+    const name = /^\s*([\w-]+)\s*:/.exec(part)?.[1].toLowerCase();
+    const forBot = name && !/^(max-|unavailable_after$)/.test(name);
+    if (forBot) ours = name === "googlebot";
+    if (ours) kept.push((forBot ? part.slice(part.indexOf(":") + 1) : part).trim());
+  }
+  return kept.filter(Boolean).join(", ") || null;
+}
+
 /** `nosnippet` or `max-snippet:0`: Google then shows no text, and may not use the page in AI Overviews or AI Mode. */
 export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string | null }): boolean {
   return [p.metaRobots, p.xRobotsTag].some((v) => /\bnosnippet\b|\bmax-snippet\s*:\s*0(?!\d)/i.test(v ?? ""));
@@ -361,7 +374,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     return emptyResult(rawUrl, finalUrl, status, findings);
   }
 
-  const sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: res.headers.get("x-robots-tag") });
+  const sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: rulesForGoogle(res.headers.get("x-robots-tag")) });
 
   // --- title ---
   if (!sig.title) {

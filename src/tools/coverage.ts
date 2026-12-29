@@ -97,7 +97,7 @@ export const register: ToolModule = (server, ctx) => {
           .optional()
           .describe(
             "Inspect again what was last inspected more than this many days ago. Default 30. " +
-              "Pass 0 after a fix or before snapshot_baseline, so before and after are both today's answers from Google."
+              "Pass 0 after a fix or before snapshot_baseline, so before and after are both today's answers from Google. Pages checked less than an hour ago are not checked again."
           ),
         allSites: z
           .boolean()

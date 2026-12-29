@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { runSearchAnalytics, allSearchRows, rowsToObjects, daysAgo, lastDays } from "../gsc.js";
+import { runSearchAnalytics, allSearchRows, rowsToObjects, lastDays, latestFinalDay } from "../gsc.js";
+import { reportWindows } from "../clientreport.js";
 import { updateCaveat } from "../ranking.js";
 import { siteTrafficScope } from "../traffic.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
@@ -105,12 +106,7 @@ export const register: ToolModule = (server, ctx) => {
         const dim = dimension ?? "query";
         const n = days ?? 28;
         const top = limit ?? 10;
-        const { startDate: curStart, endDate: curEnd } = lastDays(n);
-        const prevEnd = daysAgo(2 + n);
-        const prevStart = daysAgo(2 + n + n - 1);
-
-        const current = { startDate: curStart, endDate: curEnd };
-        const previous = { startDate: prevStart, endDate: prevEnd };
+        const { window: current, previous } = reportWindows({ days: n }, await latestFinalDay(resolved));
         const { dimensionFilters, hostsLeftOut, previousHostsLeftOut } = await siteTrafficScope(resolved, current, previous);
         const curWindow = { siteUrl: resolved, ...current, dimensionFilters };
         const prevWindow = { siteUrl: resolved, ...previous, dimensionFilters };
@@ -121,7 +117,7 @@ export const register: ToolModule = (server, ctx) => {
           allSearchRows({ ...prevWindow, dimensions: [dim] }),
           runSearchAnalytics(curWindow),
           runSearchAnalytics(prevWindow),
-          updateCaveat(prevStart, curEnd),
+          updateCaveat(previous.startDate, current.endDate),
         ]);
 
         const curRows = rowsToObjects([dim], cur);
@@ -153,10 +149,11 @@ export const register: ToolModule = (server, ctx) => {
 
         return ok({
           siteUrl: resolved,
-          windows: { current: [curStart, curEnd], previous: [prevStart, prevEnd] },
+          windows: { current: [current.startDate, current.endDate], previous: [previous.startDate, previous.endDate] },
           hostsLeftOut,
           previousHostsLeftOut,
           totals,
+          ...(!totals.impressions.previous && { note: "Google has nothing for the earlier period, so this is not growth: there is nothing to compare with." }),
           ...caveat,
           gainers: movers.filter((m) => m.clicksDelta > 0).sort((a, b) => b.clicksDelta - a.clicksDelta).slice(0, top),
           losers: movers.filter((m) => m.clicksDelta < 0).sort((a, b) => a.clicksDelta - b.clicksDelta).slice(0, top),

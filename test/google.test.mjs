@@ -32,7 +32,7 @@ const isQuery = (url) => url.includes("searchAnalytics/query");
 test("'last N days' windows hold exactly N days", async () => {
   const bodies = [];
   fake.state.api = (url, body) => {
-    if (isQuery(url)) bodies.push(body);
+    if (isQuery(url) && body.dataState !== "all") bodies.push(body); // "all" only asks how far Google has counted
     return url.endsWith("/sites") ? { siteEntry: [{ siteUrl: "sc-domain:a.test" }] } : {};
   };
   await call("query_search_analytics", { siteUrl: "sc-domain:a.test", days: 7 });
@@ -101,14 +101,14 @@ test("a failed traffic read is not reported as zero clicks", async () => {
   globalThis.fetch = async () => new Response("", { status: 404 });
   const site = "sc-domain:down.test";
   fake.state.api = (url) => (isQuery(url) ? { rows: [{ clicks: 500, impressions: 9000, keys: ["q"] }] } : {});
-  const before = await captureSnapshot(site);
+  const { snapshot: before } = await captureSnapshot(site);
   fake.state.api = () => {
     throw new Error("backend error");
   };
   const d = await diagnoseSite(site);
   assert.equal(d.metrics.clicks28d, null);
   assert.ok(!d.triage.looksScaryButFine.some((f) => f.id === "traffic:low"));
-  const diff = diffSnapshots(before, await captureSnapshot(site));
+  const diff = diffSnapshots(before, (await captureSnapshot(site)).snapshot);
   assert.equal(diff.metrics.clicks28d.change, null);
   assert.doesNotMatch(diff.headline, /clicks/);
 });
@@ -284,4 +284,52 @@ test("diagnose_site separates search traffic from AI traffic, and flags robots.t
   assert.ok(d.triage.fixNow.some((f) => f.id === "robots:google-blocked"));
   assert.ok(d.triage.worthImproving.some((f) => f.id === "ai:blocked-crawlers"));
   assert.ok(!Object.values(d.triage).flat().some((f) => f.id === "ai:llms-txt"), "Google ignores llms.txt");
+});
+
+test("only the assistants themselves count as assistants", async () => {
+  const { AI_ASSISTANTS } = await import("../dist/ga.js");
+  const matches = (s) => new RegExp(AI_ASSISTANTS).test(s);
+  for (const s of ["chatgpt.com", "www.perplexity.ai", "claude.ai", "perplexity"]) assert.ok(matches(s), s);
+  for (const s of ["grokking.example", "mychatgptblog.example", "github-copilot-newsletter", "claude.ai.example"]) assert.ok(!matches(s), s);
+});
+
+test("a hidden subdomain that had visitors in a compared period stays in the numbers", async () => {
+  const { siteTrafficScope } = await import("../dist/traffic.js");
+  const page = (url, noindex) => ({ url, status: 200, noindex });
+  const evidence = { crawled: [page("https://moved.test/", false), page("https://shop.moved.test/", true)], sitemapPages: new Set() };
+  const month = (m, end) => ({ startDate: `2026-${m}-01`, endDate: `2026-${m}-${end}` });
+  const october = { clicks: 200 };
+  fake.state.api = (url, body) => (body.startDate === "2026-10-01" ? { rows: [{ keys: ["https://shop.moved.test/x"], impressions: 900, ...october }] } : {});
+  const scope = () => siteTrafficScope("sc-domain:moved.test", month("11", 30), month("10", 31), evidence);
+  assert.deepEqual((await scope()).hostsLeftOut, []);
+  october.clicks = 0;
+  assert.deepEqual((await scope()).hostsLeftOut.map((h) => h.host), ["shop.moved.test"]);
+});
+
+test("robots.txt that is refused is harmless, one that is overloaded is urgent", async () => {
+  const check = async (status) => {
+    globalThis.fetch = async (url) => new Response("", { status: String(url).endsWith("/robots.txt") ? status : 200 });
+    return (await diagnoseSite(`https://r${status}.test/`)).triage;
+  };
+  assert.ok(!(await check(403)).fixNow.some((f) => f.id.startsWith("robots:")));
+  for (const status of [429, 503]) assert.ok((await check(status)).fixNow.some((f) => f.id.startsWith("robots:")), String(status));
+});
+
+test("robots.txt is read where the site really lives", async () => {
+  globalThis.fetch = async (url) => {
+    const { host, pathname } = new URL(url);
+    if (host === "lives.test") return new Response("", { status: 301, headers: { location: `https://www.lives.test${pathname}` } });
+    return new Response(pathname === "/robots.txt" ? "User-agent: Googlebot\nDisallow: /" : "<html></html>");
+  };
+  assert.ok((await diagnoseSite("sc-domain:lives.test")).triage.fixNow.some((f) => f.id.startsWith("robots:")));
+});
+
+test("the overview has nothing to say about a site that is new", async () => {
+  fake.state.api = (url, body) => {
+    if (!body) return { siteEntry: [{ siteUrl: "https://fresh.test/", permissionLevel: "siteOwner" }] };
+    return isQuery(url) && body.endDate === daysAgo(2) ? { rows: [{ clicks: 100, impressions: 1500 }] } : {};
+  };
+  const [row] = (await call("account_overview", { days: 7 })).sites;
+  assert.equal(row.look, "nothing earlier to compare with");
+  assert.equal(row.clicks.before, null);
 });

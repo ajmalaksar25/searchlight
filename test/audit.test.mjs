@@ -44,3 +44,12 @@ test("analyzeHtml handles @graph arrays and array @type", () => {
   assert.ok(sig.jsonLdTypes.includes("WebSite") && sig.jsonLdTypes.includes("Product"));
   assert.ok(sig.schemaIssues.some((s) => s.includes("Product") && s.includes("name")), "Product missing name flagged");
 });
+
+test("a rule for another crawler is not read as one for Google", async () => {
+  const { rulesForGoogle } = await import("../dist/audit.js");
+  assert.equal(rulesForGoogle("bingbot: noindex, nosnippet"), null);
+  assert.equal(rulesForGoogle("bingbot: noindex, googlebot: none"), "none");
+  assert.equal(rulesForGoogle("max-snippet: 0, noindex"), "max-snippet: 0, noindex");
+  assert.equal(rulesForGoogle("unavailable_after: 25 Jun 2027 15:00:00 PST"), "unavailable_after: 25 Jun 2027 15:00:00 PST");
+  assert.equal(rulesForGoogle(null), null);
+});

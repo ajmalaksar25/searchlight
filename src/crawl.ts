@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
-import { analyzeHtml, hasRobotsDirective } from "./audit.js";
+import { analyzeHtml, hasRobotsDirective, rulesForGoogle } from "./audit.js";
 import { boundaryFor, requestSignal, fetchText, extractLocs, parseRobotsGroups, robotsBlocks } from "./util/web.js";
 export { boundaryFor };
 
@@ -24,6 +24,7 @@ const CRAWL_CAP = 5000;
 const DEFAULT_MAX_PAGES = 150; // pages fetched per run (resumable)
 const CONCURRENCY = 6;
 const MAX_REDIRECT_HOPS = 8;
+const MAX_CHILD_SITEMAPS = 1000; // of one sitemap index; Google itself allows 50,000
 
 export interface RedirectHop {
   url: string;
@@ -70,6 +71,10 @@ interface CrawlState {
   robots: RobotsMap;
   origins: string[];
   pendingSeeds?: Seed[];
+  /** What this crawl could not take in, in words, so that "complete" is not claimed for part of a site. */
+  leftOut?: string[];
+  /** Runs in a row that ended on the same sitemap or robots.txt without getting anywhere. */
+  stalled?: number;
 }
 
 type Seed =
@@ -80,6 +85,7 @@ type Seed =
 interface Sitemap {
   pages: string[];
   children: string[];
+  more: number; // child sitemaps beyond the limit
 }
 
 // ---------- URL helpers ----------
@@ -161,8 +167,8 @@ async function readSitemap(url: string, budget?: AbortSignal): Promise<Sitemap> 
   const xml = await fetchText(url, UA, budget);
   const locs = extractLocs(xml).map((loc) => normalize(loc, url)).filter((u): u is string => !!u);
   return /<sitemapindex[\s>]/i.test(xml)
-    ? { pages: [], children: locs.slice(0, 50) }
-    : { pages: locs, children: [] };
+    ? { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS) }
+    : { pages: locs, children: [], more: 0 };
 }
 
 /** Fetch a sitemap (one level of sitemap-index expansion) and add same-site page URLs. */
@@ -220,7 +226,7 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, budge
     }
     const status = res.status;
     const contentType = res.headers.get("content-type");
-    const xRobotsTag = res.headers.get("x-robots-tag");
+    const xRobotsTag = rulesForGoogle(res.headers.get("x-robots-tag"));
     if (status >= 300 && status < 400) {
       const location = res.headers.get("location");
       chain.push({ url: current, status, location });
@@ -363,6 +369,8 @@ export interface CrawlOptions {
   timeBudgetMs?: number; // unlimited unless the caller sets a deadline
 }
 
+const seedUrl = (s: Seed) => (s.kind === "sitemap" ? s.url : s.kind === "robots" ? `${s.origin}/robots.txt` : "Search Console");
+
 /** Save the remaining sitemap files as well as the pages they supplied. */
 async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal) {
   const pending = state.pendingSeeds;
@@ -407,6 +415,7 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
       if (map) {
         for (const url of map.pages) if (inSite(url)) seeds.add(url);
         if (seed.depth < 2) for (const url of map.children) enqueue(url, seed.depth + 1);
+        if (map.more) (state.leftOut ??= []).push(`${map.more} more sitemaps listed in ${seed.url} were not read.`);
       }
     }
     pending.shift();
@@ -435,11 +444,13 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     cache = {};
     seededThisRun = true;
   }
+  const waitingFor = !seededThisRun && state.pendingSeeds?.length ? seedUrl(state.pendingSeeds[0]) : null;
   await seedCrawl(siteUrl, state, inSite, budget);
+  state.stalled = budget?.aborted && state.pendingSeeds?.length && seedUrl(state.pendingSeeds[0]) === waitingFor ? (state.stalled ?? 0) + 1 : 0;
   state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url]);
   const queued = new Set(state.frontier.map((f) => f.url));
   let crawledThisRun = 0;
-  let skippedByRobots = 0;
+  const skipped = new Set<string>(); // by robots.txt
   let errors = 0;
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
@@ -459,7 +470,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       state.frontier.shift();
       if (isDisallowed(item.url, state.robots)) {
         queued.delete(item.url);
-        skippedByRobots++;
+        skipped.add(item.url);
         continue;
       }
       batch.push(item);
@@ -486,6 +497,11 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       const next = rec.redirectChain.length > 0 && inSite(rec.finalUrl) ? [rec.finalUrl, ...discovered] : discovered;
       for (const link of next) {
         if (cache[link] || queued.has(link)) continue;
+        // Left here, or thousands of blocked addresses would fill the queue and push out pages that can be read.
+        if (isDisallowed(link, state.robots)) {
+          skipped.add(link);
+          continue;
+        }
         if (total + queued.size > CRAWL_CAP) break; // retain an overflow URL so a capped crawl stays a sample
         state.frontier.push({ url: link, depth: rec.depth + 1 });
         queued.add(link);
@@ -520,14 +536,16 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     totalCrawled: Object.keys(cache).length,
     frontierRemaining: state.frontier.length,
     done: state.done,
-    skippedByRobots,
+    skippedByRobots: skipped.size,
     errors,
     statusCounts,
     redirectsFound,
     note: capped
       ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
       : state.done
-      ? `Crawl complete — ${Object.keys(cache).length} pages.`
+      ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? [])].join(" ")
+      : state.stalled
+      ? `No progress: ${seedUrl(state.pendingSeeds![0])} takes longer to load than this call allows. Call crawl_site again with a larger timeBudgetSeconds (up to 50).`
       : `${budget?.aborted ? "Time limit reached. " : ""}Progress saved. Call crawl_site again to continue: ` +
         `${state.frontier.length} page${state.frontier.length === 1 ? "" : "s"} left${state.pendingSeeds?.length ? " so far. Still discovering URLs" : ""}.`,
   };

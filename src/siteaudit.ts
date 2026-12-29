@@ -153,8 +153,10 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     const now = after.rules.get(id)!.records;
     const nowUrls = new Set(now.map((r) => r.url));
     const gone = before.rules.get(id)!.records.filter((r) => !nowUrls.has(r.url));
-    // Until the new crawl finishes, a page it has not visited is unknown, not fixed.
-    const visited = (r: CrawlRecord) => latest.done || r.url in cache;
+    // Fixed needs proof: the new crawl opened the page again. One it did not come across (removed, no longer linked, kept
+    // out by robots.txt, or not reached yet) or that failed to load says nothing about its title or description.
+    const aboutTheAddress = /^(status|redirect):/.test(id);
+    const visited = ({ url }: CrawlRecord) => url in cache && (aboutTheAddress || (cache[url].status > 0 && cache[url].status < 400));
     return {
       stillOpen: now.filter((r) => was.has(r.url)), // the order rows are listed in: open ones first
       new: now.filter((r) => !was.has(r.url)),
@@ -183,7 +185,12 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
       const open = c.notRecrawled.length;
       return counts.fixed + counts.new + counts.stillOpen + open ? [open ? { ...counts, notRecrawled: open } : counts] : [];
     });
-    return { ...head, rules, hint: "For the pages behind a count, call site_audit with compare: true and that rule." };
+    return {
+      ...head,
+      rules,
+      ...(latest.done && rules.some((r) => "notRecrawled" in r) && { notRecrawled: "Pages the new crawl did not come across or could not open: removed, no longer linked, or blocked. Don't call them fixed without checking." }),
+      hint: "For the pages behind a count, call site_audit with compare: true and that rule.",
+    };
   }
 
   if (!compareOrphans && rule === "links:orphan") return { ...head, rule, total: 0, offset, pages: [] };

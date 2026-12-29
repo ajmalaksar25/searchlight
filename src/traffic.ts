@@ -1,5 +1,5 @@
 import { addSitemap, boundaryFor, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
-import { allSearchRows, lastDays, type SearchAnalyticsArgs } from "./gsc.js";
+import { allSearchRows, lastDays, type AnalyticsRow, type SearchAnalyticsArgs } from "./gsc.js";
 import { requestSignal } from "./util/web.js";
 
 type Window = { startDate: string; endDate: string };
@@ -26,10 +26,19 @@ async function probe(url: string) {
       headers: { "User-Agent": "searchlight" },
       signal: requestSignal(),
     });
-    return { status: res.status, body: res.status === 200 ? await res.text() : "" };
+    const location = res.headers.get("location");
+    const movedTo = res.status >= 300 && res.status < 400 && location && URL.canParse(location, url) ? new URL(location, url).host.toLowerCase() : undefined;
+    return { status: res.status, body: res.status === 200 ? await res.text() : "", movedTo };
   } catch {
     return { status: 0, body: "" };
   }
+}
+
+/** The address the site really lives on: the one its home page forwards to, or the one that answers. */
+export async function liveHost(hosts: string[]): Promise<string> {
+  const home = await probe(`https://${hosts[0]}/`);
+  if (home.movedTo && hosts.includes(home.movedTo)) return home.movedTo;
+  return home.status || hosts.length < 2 ? hosts[0] : hosts[1];
 }
 
 /** A redirect is reported separately, so every report uses the same readable sitemaps. */
@@ -58,7 +67,10 @@ async function liveSitemapPages(siteUrl: string) {
   return pages;
 }
 
-/** Use the same 28-day test for both periods. Count omitted impressions in each actual reporting window. */
+/**
+ * Hosts to leave out of the numbers: hidden from Google on purpose, and clicked by nobody in the last 28 days or in the
+ * periods compared. A shop that was hidden last week still had its visitors last month.
+ */
 export async function siteTrafficScope(
   siteUrl: string,
   current: Window,
@@ -86,9 +98,11 @@ export async function siteTrafficScope(
     const rows = await readPages(recent);
     for (const row of rows) if (row.clicks) hidden.delete(hostOf(row.keys?.[0] ?? ""));
     if (!hidden.size) return none;
-    const counts = async (range?: Window) => {
-      if (!range) return [];
-      const data = range.startDate === recent.startDate && range.endDate === recent.endDate ? rows : await readPages(range);
+    const [now, before] = await Promise.all([current, previous].map((range) =>
+      !range ? [] : range.startDate === recent.startDate && range.endDate === recent.endDate ? rows : readPages(range)));
+    for (const row of [...now, ...before]) if (row.clicks) hidden.delete(hostOf(row.keys?.[0] ?? ""));
+    if (!hidden.size) return none;
+    const counts = (data: AnalyticsRow[]) => {
       const totals = new Map([...hidden].map((host) => [host, 0]));
       for (const row of data) {
         const host = hostOf(row.keys?.[0] ?? "");
@@ -96,11 +110,10 @@ export async function siteTrafficScope(
       }
       return [...totals].map(([host, impressions]) => ({ host, impressions }));
     };
-    const [hostsLeftOut, previousHostsLeftOut] = await Promise.all([counts(current), counts(previous)]);
     return {
       dimensionFilters: [...hidden].map((host) => ({ dimension: "page", operator: "notContains", expression: `://${host}/` })),
-      hostsLeftOut,
-      previousHostsLeftOut,
+      hostsLeftOut: counts(now),
+      previousHostsLeftOut: previous ? counts(before) : [],
     };
   } catch {
     return none; // Without traffic evidence we cannot establish that nobody clicked.

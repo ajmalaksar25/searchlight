@@ -306,3 +306,42 @@ test("the most-linked list holds pages, not files such as calendar downloads", (
   ]));
   assert.deepEqual(siteAudit(url).graph.mostLinked.map((p) => p.url), ["https://files.test/a"]);
 });
+
+test("a page the new crawl did not open is not called fixed", async () => {
+  const pages = { "/": '<title>Home</title><a href="/offer">o</a>', "/offer": "no title" };
+  const url = await site(pages);
+  await crawlSite(url);
+  pages["/robots.txt"] = "User-agent: *\nDisallow: /offer";
+  await crawlSite(url, { reset: true });
+  assert.deepEqual(siteAuditCompare(url, "title:missing").pages.map((p) => p.change), ["notRecrawled"]);
+});
+
+test("many blocked links do not crowd out the pages that are allowed", async () => {
+  const blocked = Array.from({ length: 5000 }, (_, i) => `<a href="/no/${i}">x</a>`).join("");
+  const url = await site({ "/": `${blocked}<a href="/wanted">w</a>`, "/wanted": "w", "/robots.txt": "User-agent: *\nDisallow: /no" });
+  await crawlSite(url);
+  assert.ok(loadCrawl(url)[`${url}wanted`]);
+});
+
+test("every sitemap of a long index is read", async () => {
+  const url = "https://many.test/";
+  const maps = Array.from({ length: 60 }, (_, i) => `<sitemap><loc>${url}map${i}</loc></sitemap>`).join("");
+  fakeWeb({ [url]: { body: "home" }, [`${url}last`]: { body: "last" }, [`${url}sitemap.xml`]: { body: `<sitemapindex>${maps}</sitemapindex>` },
+    ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`${url}map${i}`, { body: `<urlset><loc>${url}${i === 59 ? "last" : ""}</loc></urlset>` }])) });
+  await crawlSite(url);
+  assert.ok(loadCrawl(url)[`${url}last`]);
+});
+
+test("a crawl that gets nowhere says to allow more time", async () => {
+  const url = "https://slow.test/";
+  globalThis.fetch = (u, { signal }) => {
+    if (!String(u).endsWith("sitemap.xml")) return Promise.resolve(new Response("", { status: String(u) === url ? 200 : 404 }));
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve(new Response(`<urlset><loc>${url}more</loc></urlset>`)), 400);
+      signal.addEventListener("abort", () => (clearTimeout(t), reject(signal.reason)));
+    });
+  };
+  const notes = [];
+  for (let i = 0; i < 3; i++) notes.push((await crawlSite(url, { timeBudgetMs: 60 })).note);
+  assert.ok(notes.some((n) => /timeBudgetSeconds/.test(n)), notes.join(" / "));
+});

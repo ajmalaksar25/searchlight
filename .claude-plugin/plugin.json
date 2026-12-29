@@ -11,7 +11,8 @@
   "mcpServers": {
     "searchlight": {
       "command": "npx",
-      "args": ["-y", "@ajmalaksar/searchlight", "serve", "--setup"]
+      "args": ["-y", "@ajmalaksar/searchlight", "serve"],
+      "env": { "SEARCHLIGHT_ENABLE_SETUP": "${SEARCHLIGHT_ENABLE_SETUP:-}" }
     }
   }
 }

@@ -1,8 +1,8 @@
-import { AI_DATA_START, allSearchRows, daysAgo, runSearchAnalytics, type AnalyticsRow } from "./gsc.js";
+import { AI_DATA_START, allSearchRows, daysAgo, latestFinalDay, runSearchAnalytics, type AnalyticsRow } from "./gsc.js";
 import { aiTotals } from "./aitraffic.js";
-import { AI_ASSISTANTS, resolvePropertyForSite, runReport } from "./ga.js";
+import { AI_ASSISTANTS, matchProperty, noProperty, runReport } from "./ga.js";
 import { updateCaveat, type UpdateCaveat } from "./ranking.js";
-import { loadCrawl } from "./crawl.js";
+import { crawlStatus, loadCrawl } from "./crawl.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteTrafficScope, type ExcludedHost } from "./traffic.js";
 import { brandTerms, isBrand, loadProfile, workDuring, type WorkEntry } from "./clients.js";
@@ -47,13 +47,18 @@ export interface ReportData {
   /** Clicks by whether the search named the business. Searches Google hides are in neither. */
   brand: { terms: string[]; guessed: boolean; named: Pair; other: Pair } | null;
   goals: { label: string; all: Pair; fromSearch: Pair }[];
+  /** Goals that could not be counted, by their label. */
+  goalsNotMeasured: string[];
+  /** The Analytics property the numbers came from: worth a look before a client sees them. */
+  analytics: { propertyId: string; name?: string } | null;
   keyEventsFound: string[]; // what Analytics counted, to choose goals from
   work: WorkEntry[];
   hostsLeftOut: ExcludedHost[];
   ai: { clicks: Pair; impressions: Pair } | null;
-  visits: { all: Pair; fromSearch: Pair; fromAssistants: Pair } | null;
+  visits: { all: Pair; fromSearch: Pair; fromAssistants: Pair | null } | null;
   updates: UpdateCaveat;
-  health: { done: boolean; pages: number; known: number; findings: Finding[]; total: number } | null;
+  /** `tried` counts the addresses that did not open as well. */
+  health: { done: boolean; pages: number; tried: number; known: number; crawledAt?: string; findings: Finding[]; total: number } | null;
   missing: string[];
 }
 
@@ -67,8 +72,8 @@ const lastOfMonth = (month: string) => {
 };
 
 /**
- * A calendar month against the one before, or the last N days against the N before. Search Console is about 2 days
- * behind, so a running month ends there and is compared with the same number of days, not with a whole month.
+ * A calendar month against the one before, or the last N days against the N before. Search Console is a few days behind
+ * (`latest`), so a running month ends there and is compared with the same number of days, not with a whole month.
  */
 export function reportWindows(opts: { days?: number; month?: string }, latest = daysAgo(2)): { window: Window; previous: Window } {
   if (!opts.month) {
@@ -115,7 +120,7 @@ export async function collectReport(
   siteUrl: string,
   opts: { days?: number; month?: string }
 ): Promise<ReportData> {
-  const { window, previous } = reportWindows(opts);
+  const { window, previous } = reportWindows(opts, await latestFinalDay(siteUrl));
   const missing: string[] = [];
   const profile = loadProfile(siteUrl);
   const { dimensionFilters, hostsLeftOut } = await siteTrafficScope(siteUrl, window, previous);
@@ -146,12 +151,20 @@ export async function collectReport(
   })().catch((e) => (missing.push(`Google's AI numbers could not be read: ${reason(e)}`), null));
 
   let goals: ReportData["goals"] = [];
+  let goalsNotMeasured: string[] = (profile.goals ?? []).map((g) => g.label); // until Analytics has answered
   let keyEventsFound: string[] = [];
+  let analytics: ReportData["analytics"] = null;
   const visits = (async () => {
-    const id = profile.gaPropertyId ?? (await resolvePropertyForSite(siteUrl))?.propertyId;
-    if (!id) {
-      missing.push("No Google Analytics property matches this site.");
-      return null;
+    let id = profile.gaPropertyId;
+    if (id) analytics = { propertyId: id };
+    else {
+      const { property, candidates } = await matchProperty(siteUrl);
+      if (!property) {
+        missing.push(noProperty(candidates));
+        return null;
+      }
+      id = property.propertyId;
+      analytics = { propertyId: id, name: property.displayName };
     }
     const read = async (range: Window) => {
       const [channels, assistants, events] = await Promise.all([
@@ -164,20 +177,38 @@ export async function collectReport(
         all: channels.rows.reduce((n, r) => n + count(r), 0),
         fromSearch: count(channels.rows.find((r) => r.sessionDefaultChannelGroup === "Organic Search")),
         fromAssistants: assistants.rows.reduce((n, r) => n + count(r), 0),
+        assistantsHeldBack: assistants.heldBack && !assistants.rows.length,
         events: events.rows.filter((r) => Number(r.keyEvents) > 0),
+        eventsHeldBack: events.heldBack,
       };
     };
     const [a, b] = await Promise.all([read(window), read(previous)]);
-    // An empty earlier period usually means Analytics was not installed yet: nothing to compare with.
-    const pair = (k: "all" | "fromSearch" | "fromAssistants"): Pair => ({ now: a[k], before: b.all ? b[k] : null });
+    // An empty period means Analytics was not installed or not working then, not that nobody came.
+    if (!a.all) {
+      missing.push("Google Analytics recorded no visits at all in this period, so it was probably not installed or not working.");
+      return null;
+    }
+    const pair = (k: "all" | "fromSearch"): Pair => ({ now: a[k], before: b.all ? b[k] : null });
     const events = (from: typeof a, event: string, onlySearch: boolean) =>
       from.events
         .filter((r) => r.eventName === event && (!onlySearch || r.sessionDefaultChannelGroup === "Organic Search"))
         .reduce((n, r) => n + Number(r.keyEvents), 0);
-    const goal = (event: string, onlySearch: boolean): Pair => ({ now: events(a, event, onlySearch), before: b.all ? events(b, event, onlySearch) : null });
+    const goal = (event: string, onlySearch: boolean): Pair => {
+      const before = events(b, event, onlySearch);
+      return { now: events(a, event, onlySearch), before: !b.all || (b.eventsHeldBack && !before) ? null : before };
+    };
     keyEventsFound = [...new Set(a.events.map((r) => String(r.eventName)))];
-    goals = (profile.goals ?? []).map((g) => ({ label: g.label, all: goal(g.event, false), fromSearch: goal(g.event, true) }));
-    return { all: pair("all"), fromSearch: pair("fromSearch"), fromAssistants: pair("fromAssistants") };
+    const counted = (profile.goals ?? []).map((g) => ({ label: g.label, all: goal(g.event, false), fromSearch: goal(g.event, true) }));
+    goals = counted.filter((g) => g.all.now || !a.eventsHeldBack);
+    goalsNotMeasured = counted.filter((g) => !goals.includes(g)).map((g) => g.label);
+    if (a.eventsHeldBack || a.assistantsHeldBack) {
+      missing.push("Google Analytics leaves small numbers out of this property's reports to protect visitors, so results and visits can be higher than counted here.");
+    }
+    return {
+      all: pair("all"),
+      fromSearch: pair("fromSearch"),
+      fromAssistants: a.assistantsHeldBack ? null : { now: a.fromAssistants, before: !b.all || b.assistantsHeldBack ? null : b.fromAssistants },
+    };
   })().catch((e) => (missing.push(`Google Analytics could not be read: ${reason(e)}`), null));
 
   const [s, aiPart, visitPart, updates] = await Promise.all([search, ai, visits, updateCaveat(previous.startDate, window.endDate)]);
@@ -185,7 +216,7 @@ export async function collectReport(
   const audit = siteAudit(siteUrl);
   const titles = loadCrawl(siteUrl);
   const attention = audit.findings.filter((f) => f.severity === "critical" || f.severity === "warning");
-  if (!audit.metrics.htmlPages) missing.push("The site has not been crawled yet.");
+  if (!audit.crawledPages) missing.push("The site has not been crawled yet.");
 
   const impressionsBefore = s ? num(s[1].rows, "impressions") : 0;
   const comparable = impressionsBefore > 0;
@@ -222,14 +253,16 @@ export async function collectReport(
         }
       : null,
     goals,
+    goalsNotMeasured,
+    analytics,
     keyEventsFound,
     work: workDuring(siteUrl, window.startDate, window.endDate),
     hostsLeftOut,
     ai: aiPart,
     visits: visitPart,
     updates,
-    health: audit.metrics.htmlPages
-      ? { done: audit.done, pages: audit.metrics.htmlPages, known: audit.metrics.knownUrls, findings: attention.slice(0, 5), total: attention.length }
+    health: audit.crawledPages
+      ? { done: audit.done, pages: audit.metrics.htmlPages, tried: audit.crawledPages, crawledAt: crawlStatus(siteUrl).crawledAt, known: audit.metrics.knownUrls, findings: attention.slice(0, 5), total: attention.length }
       : null,
     missing,
   };

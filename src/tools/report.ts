@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,25 @@ function reportsDir(): string {
   const documents = path.join(os.homedir(), "Documents");
   const moved = process.env.SEARCHLIGHT_HOME || process.env.GSC_MCP_HOME;
   return !moved && fs.existsSync(documents) ? path.join(documents, "Searchlight reports") : path.join(CONFIG_DIR, "reports");
+}
+
+/**
+ * A name that says whose report it is and for which days. Addresses that look alike once cleaned up (/a/b/ and /a-b/)
+ * are kept apart by a short code, so one client's report never lands on another's.
+ */
+export function reportName(siteUrl: string, { startDate, endDate }: { startDate: string; endDate: string }): string {
+  const site = siteUrl.replace(/^sc-domain:|^https?:\/\//g, "").replace(/\/+$/, "").replace(/[^a-z0-9.-]+/gi, "-");
+  const code = siteUrl.startsWith("sc-domain:") ? "" : `-${createHash("sha256").update(siteUrl).digest("hex").slice(0, 6)}`;
+  const wholeMonth = startDate.endsWith("-01") && startDate.slice(0, 7) === endDate.slice(0, 7) && new Date(Date.parse(endDate) + 86_400_000).getUTCDate() === 1;
+  return `${site}${code}-${wholeMonth ? startDate.slice(0, 7) : `${startDate}-to-${endDate}`}`;
+}
+
+/** Never over a file that is there, unless asked: it may be the one already sent. */
+function freeFile(dir: string, name: string, replace = false): string {
+  for (let i = 1; ; i++) {
+    const file = path.join(dir, `${name}${i > 1 ? `-${i}` : ""}.html`);
+    if (replace || !fs.existsSync(file)) return file;
+  }
 }
 
 export const register: ToolModule = (server, ctx) => {
@@ -111,9 +131,10 @@ export const register: ToolModule = (server, ctx) => {
           .optional()
           .describe("What happens next and who does it. What the client must do goes on the first page: give their name, or 'you', as who."),
         folder: z.string().optional().describe("Where to save. Default: Documents/Searchlight reports."),
+        replace: z.boolean().optional().describe("Write over the report already made for the same days. Default: keep it and add a new file."),
       },
     },
-    async ({ siteUrl, month, days, preview, summary, workDone, nextSteps, folder }) => {
+    async ({ siteUrl, month, days, preview, summary, workDone, nextSteps, folder, replace }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const data = await collectReport(resolved, { month, days });
@@ -123,6 +144,7 @@ export const register: ToolModule = (server, ctx) => {
           !profile.client && "The client's name (client_profile), or the report uses the domain.",
           !profile.preparedBy && "Whose name goes on the report (client_profile).",
           data.brand?.guessed && `Whether "${data.brand.terms.join('", "')}" is how people name this business (client_profile brandTerms). It is guessed from the domain.`,
+          data.analytics?.name && `Whether the Analytics property "${data.analytics.name}" (${data.analytics.propertyId}) is this client's. It was matched by address; save the right one as gaPropertyId (client_profile).`,
           !data.goals.length && data.keyEventsFound.length && `Which of these count as a result for the business (client_profile goals): ${data.keyEventsFound.join(", ")}.`,
           !data.work.length && !workDone?.length && "What work was done in this period.",
           !nextSteps?.length && "What happens next, and who does it.",
@@ -132,7 +154,7 @@ export const register: ToolModule = (server, ctx) => {
 
         const dir = folder ?? reportsDir();
         fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, `${host.replace(/[^a-z0-9.-]+/gi, "-")}-${month ?? data.window.endDate}.html`);
+        const file = freeFile(dir, reportName(resolved, data.window), replace);
         fs.writeFileSync(file, renderReport(data, profile, { summary, workDone, nextSteps }));
         return ok({
           file,

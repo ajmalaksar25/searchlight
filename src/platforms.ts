@@ -110,7 +110,7 @@ const GUIDES: Record<string, Guide> = {
     description: ["Pages panel → the page's gear → SEO settings → Meta description → Publish.", `${WF}33961237278611`],
     alt: ["Select the image on the canvas → gear → Alt text → Custom description.", `${WF}33961330170643`],
     redirect: ["Site settings → Publishing → 301 redirects → Add redirect path (paid plans).", `${WF}33961294898835`],
-    index: ["Page settings → SEO settings → Sitemap indexing → Publish. Off means noindex.", `${WF}33961368603539`],
+    index: ["Page settings → SEO settings → Sitemap indexing → Publish. Off means noindex. The switch only appears when Webflow makes the sitemap itself (Site settings → SEO → Sitemap).", `${WF}33961368603539`],
     canonical: ["Whole site: Site settings → SEO → Global canonical tag URL. One page: Page settings → SEO settings → Page canonical URL.", `${WF}33961263684115`],
     sitemap: ["Site settings → SEO → Sitemap → Auto-generate sitemap → Publish.", `${WF}33961355371667`],
     social: ["Pages → gear → Open Graph settings → title and image.", `${WF}33961370297107`],

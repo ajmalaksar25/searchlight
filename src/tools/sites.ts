@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { runSearchAnalytics } from "../gsc.js";
+import { latestFinalDay, runSearchAnalytics } from "../gsc.js";
 import { reportWindows, type Pair } from "../clientreport.js";
 import { loadProfile, workDuring } from "../clients.js";
 import { updateCaveat } from "../ranking.js";
@@ -10,7 +10,8 @@ import { buildDeepLink } from "../deeplinks.js";
 import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
 
 /** Big enough to look into: a change of a third on numbers that don't swing that much by themselves. */
-function movement(clicks: Pair, impressions: Pair): "down" | "up" | "steady" | "too small to judge" {
+function movement(clicks: Pair, impressions: Pair): "down" | "up" | "steady" | "too small to judge" | "nothing earlier to compare with" {
+  if (impressions.before === null) return "nothing earlier to compare with";
   const share = ({ now, before }: Pair, floor: number) => (Math.max(now, before ?? 0) < floor ? null : (now - before!) / Math.max(before!, 1));
   const moves = [share(clicks, 30), share(impressions, 1000)].filter((m) => m !== null);
   if (!moves.length) return "too small to judge";
@@ -128,15 +129,16 @@ export const register: ToolModule = (server, ctx) => {
         const res = await gsc.sites.list();
         const cfg = loadConfig();
         const sites = (res.data.siteEntry ?? []).filter((s) => s.siteUrl && s.permissionLevel !== "siteUnverifiedUser").map((s) => s.siteUrl!);
-        const { window, previous } = reportWindows({ days });
         const read = async (siteUrl: string) => {
+          const { window, previous } = reportWindows({ days }, await latestFinalDay(siteUrl));
           const { dimensionFilters, hostsLeftOut } = await siteTrafficScope(siteUrl, window, previous);
           const totals = async (range: typeof window) => (await runSearchAnalytics({ siteUrl, ...range, dimensionFilters, rowLimit: 1 })).rows?.[0];
           const [now, before] = await Promise.all([totals(window), totals(previous)]);
-          const clicks = { now: now?.clicks ?? 0, before: before?.clicks ?? 0 };
-          const impressions = { now: now?.impressions ?? 0, before: before?.impressions ?? 0 };
+          const clicks = { now: now?.clicks ?? 0, before: before?.impressions ? (before.clicks ?? 0) : null };
+          const impressions = { now: now?.impressions ?? 0, before: before?.impressions || null };
           return {
             siteUrl,
+            window,
             alias: cfg.sites.find((s) => s.siteUrl === siteUrl)?.alias ?? null,
             client: loadProfile(siteUrl).client ?? null,
             look: movement(clicks, impressions),
@@ -148,11 +150,12 @@ export const register: ToolModule = (server, ctx) => {
             ...(hostsLeftOut.length && { hostsLeftOut }),
           };
         };
+        const { window, previous } = reportWindows({ days });
         const [rows, update] = await Promise.all([
           Promise.all(sites.map((siteUrl) => read(siteUrl).catch((e) => ({ siteUrl, error: e instanceof Error ? e.message : String(e) })))),
           updateCaveat(previous.startDate, window.endDate),
         ]);
-        const order = ["down", "up", "steady", "too small to judge"];
+        const order = ["down", "up", "steady", "nothing earlier to compare with", "too small to judge"];
         const rank = (r: (typeof rows)[number]) => ("look" in r ? order.indexOf(r.look) : -1);
         rows.sort((a, b) => rank(a) - rank(b) || ("clicks" in b ? b.clicks.now : 0) - ("clicks" in a ? a.clicks.now : 0));
         return ok({

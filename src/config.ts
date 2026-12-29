@@ -136,8 +136,20 @@ export function setDefaultSite(site: string): ConfigFile {
   return cfg;
 }
 
-/** Per-site cache directory (stable hash of the property URL). Created on demand. */
+/**
+ * Per-site cache directory. Created on demand. Version 0.1 kept "https://example.com" as typed, without the slash it
+ * gets now, so a folder from then stays in use and its crawls and baselines are still found.
+ */
 export function siteDir(siteUrl: string): string {
+  const dir = hashedDir(siteUrl);
+  if (/^https?:\/\/[^/]+\/$/i.test(siteUrl) && !fs.existsSync(dir)) {
+    const old = hashedDir(siteUrl.slice(0, -1));
+    if (fs.existsSync(old)) return old;
+  }
+  return dir;
+}
+
+function hashedDir(siteUrl: string): string {
   // Lightweight, dependency-free stable hash — good enough to namespace folders.
   let h = 0;
   for (let i = 0; i < siteUrl.length; i++) {
