@@ -242,26 +242,25 @@ source repository but included when the package is installed, which means
 **anyone who installs Searchlight can extract them**. This section states
 plainly what they are and what the real risk is.
 
-### Bundled OAuth client (`bundled-client.json`)
+### Shared OAuth client (`bundled-client.json`)
 
-Read by `readBundledClientFile` (`auth.ts:84-97`) from `../bundled-client.json`
-relative to the compiled module (the package root, one level above `dist/`). It
-holds a `client_id` and `client_secret`. Credential precedence is defined in
-`loadClientCredentials` (`auth.ts:106-131`):
+The Google sign-in client that everyone uses unless they bring their own. The release workflow adds it to the npm package
+and to `searchlight.mcpb`; it is not in this repository. `loadClientCredentials` (`src/auth.ts`) uses it last, after
+`SEARCHLIGHT_OAUTH_CLIENT_ID`/`_SECRET`, `SEARCHLIGHT_OAUTH_CREDENTIALS` and the client saved by `login <file>`.
 
-1. `SEARCHLIGHT_OAUTH_CLIENT_ID` + `SEARCHLIGHT_OAUTH_CLIENT_SECRET`
-2. `SEARCHLIGHT_OAUTH_CREDENTIALS` (path to a credentials file)
-3. `SEARCHLIGHT_BUNDLED_CLIENT_ID` + `SEARCHLIGHT_BUNDLED_CLIENT_SECRET`
-4. `bundled-client.json`
+**Honest risk assessment.** A desktop app cannot hide its client secret, and Google
+[does not treat it as one](https://developers.google.com/identity/protocols/oauth2#installed). It opens nobody's data:
+each user still approves on Google's own screen, and the token stays on their machine (§2). What remains is that someone
+could copy the client and show Google's consent screen under Searchlight's name. These limit that:
 
-**Honest risk assessment.** Shipping the OAuth client secret to every installer
-is standard for a Google **"installed application"** client, where the secret is
-explicitly *not* treated as confidential — the security of the flow rests on the
-localhost redirect and the user's own consent, not on the secret. The bundled
-secret does **not** grant access to anyone's data: each user must still complete
-Google's consent screen, and the resulting token is stored only on their own
-machine (§2). If you would rather use your own OAuth client, supply it via the
-environment variables above, which take precedence over the bundled file.
+- Google sends a desktop sign-in back only to the same computer, and every sign-in uses PKCE and a one-time `state`.
+- Searchlight asks this client to **read Search Console only** (with `--write`, to change it too). If you are asked for
+  anything else under Searchlight's name, or without having started a sign-in yourself, decline.
+- It lives in a Google Cloud project that holds nothing else and has no billing account. Abuse can cost users quota,
+  not money or data.
+- If it is abused, the client is replaced in a new release and everyone signs in again.
+
+You can use your own client at any time, and end access at <https://myaccount.google.com/permissions>.
 
 ### Bundled API keys (`bundled-keys.json`)
 

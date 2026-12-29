@@ -9,6 +9,8 @@ import {
   pageSpeedKeySet,
   setupState,
   startLogin,
+  usesSharedClient,
+  OWN_CLIENT_FOR_ANALYTICS,
   saveClientFile,
   TOKEN_PATH,
 } from "../auth.js";
@@ -43,6 +45,7 @@ export const register: ToolModule = (server, ctx) => {
         setupState: state,
         nextStep,
         hint: authed ? undefined : nextStep,
+        analytics: usesSharedClient() ? OWN_CLIENT_FOR_ANALYTICS : undefined,
       });
     }
   );
@@ -54,10 +57,10 @@ export const register: ToolModule = (server, ctx) => {
       description:
         "Sign in to Google in the browser, right from here — no terminal needed. Opens the consent " +
         "screen, captures the token on a localhost callback, and stores it. Use when auth_status says needs_login. " +
-        "The first time, pass clientFile: the Google sign-in client the user downloaded (auth_status has the steps). " +
+        "Pass clientFile only when the user made their own Google sign-in client (auth_status has the steps and says when it is needed). " +
         "If sign-in is still waiting, returns the link: show it to the user, and check auth_status once they are done.",
       inputSchema: {
-        clientFile: z.string().optional().describe("Path of the client_secret JSON file from Google Cloud. Needed once."),
+        clientFile: z.string().optional().describe("Path of the user's own client_secret JSON file from Google Cloud. Remembered after the first time."),
       },
     },
     async ({ clientFile }) => {

@@ -21,8 +21,8 @@ const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 
 Usage:
   searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
-  searchlight login [file]     Sign in with Google (opens a browser). The first time, pass the
-                             client_secret JSON file from Google Cloud (see: setup)
+  searchlight login [file]     Sign in with Google (opens a browser). For Analytics too, pass
+                             your own client_secret JSON file once (see: setup)
   searchlight logout           Remove the stored token
   searchlight status           Show authentication + onboarding status
   searchlight pagespeed-key <key>  Save a free Google key for page speed checks
@@ -260,10 +260,12 @@ async function main(): Promise<void> {
   const argv = applyGlobalFlags(process.argv.slice(2));
   const cmd = argv[0];
   switch (cmd) {
-    case "login":
+    case "login": {
       if (argv[1]) saveClientFile(argv[1]);
-      await login();
+      const { note } = await login();
+      if (note) console.error("\n" + note);
       break;
+    }
     case "pagespeed-key":
       if (!argv[1]) throw new Error("Usage: searchlight pagespeed-key <key>");
       savePagespeedKey(argv[1]);

@@ -105,15 +105,17 @@ If Google returns no refresh token, the CLI warns you: revoke the app at
 
 ### OAuth client credentials
 
-Login needs an OAuth **client** (separate from your user token). Resolution order:
+Login needs an OAuth **client** (separate from your user token). The package has one that everyone shares, for Search
+Console only. Analytics and `--setup` need your own. Resolution order:
 
 1. `SEARCHLIGHT_OAUTH_CLIENT_ID` + `SEARCHLIGHT_OAUTH_CLIENT_SECRET`
 2. `SEARCHLIGHT_OAUTH_CREDENTIALS` = path to a `client_secret.json` downloaded from Google Cloud
 3. The client you gave to `searchlight login <client_secret.json>`, kept in `~/.searchlight/client.json`
 4. `SEARCHLIGHT_BUNDLED_CLIENT_ID` + `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` (env-provided bundled client)
-5. A **bundled client** file shipped with the package (`bundled-client.json`; not in the repository, so
-   you need one of the options above)
+5. The **shared client** in the package (`bundled-client.json`). The release workflow adds it; it is not in the
+   repository, so a source checkout needs one of the options above
 
+A sign-in belongs to the client it was made with. After you change the client, sign in again.
 If none is present, `login` prints the steps below.
 
 **Make your own OAuth client.** Pick the kind of app by who signs in:
@@ -340,7 +342,7 @@ The published tarball (the `files` allowlist) contains only:
 
 - `dist/` — the compiled server and CLI (`dist/index.js` is the `searchlight` bin)
 - `plugin/skills/` — the `/searchlight` agent skill installed by `skill install`
-- `bundled-client.json` — the optional bundled OAuth client (so most users can skip Google Cloud setup)
+- `bundled-client.json` — the shared OAuth client (so most users can skip Google Cloud setup)
 - `bundled-keys.json` — the optional bundled PageSpeed / CrUX API keys
 - `README.md`
 - `.env.example`
