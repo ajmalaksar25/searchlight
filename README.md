@@ -128,11 +128,14 @@ It always confirms before any provisioning, code edit, sitemap submit, or deploy
 `auth_status`, `auth_login`, `list_sites`, `use_site`, `get_active_site`, `set_default_site`,
 `account_overview`, `gsc_deep_link`, `query_search_analytics` (presets: `top_queries`/`top_pages`),
 `find_opportunities`, `compare_periods`, `inspect_url`, `coverage_report`, `refresh_coverage`,
-`crawl_site`, `site_audit`, `export_report`, `diagnose_site`, `audit_page`, `page_speed`,
+`crawl_site`, `site_audit`, `export_report`, `diagnose_site`, `audit_page`, `page_speed`, `keyword_ideas`,
 `snapshot_baseline`, `list_snapshots`, `progress_report`, `ga_list_properties`,
 `ga_measurement_id`, `ga_report` (presets: `traffic`/`top_pages`), `list_sitemaps`.
 With `--write` / `--setup`: `submit_sitemap`, `delete_sitemap`, and the GA4 / verification
 provisioning tools.
+
+**`keyword_ideas`** asks Google's autocomplete what people type around your topics, per country, and lists the
+phrases none of your crawled pages target. It has no search volumes; nothing here does without a paid source.
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/

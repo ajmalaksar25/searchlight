@@ -10,6 +10,7 @@ import { register as crawl } from "./crawl.js";
 import { register as diagnose } from "./diagnose.js";
 import { register as audit } from "./audit.js";
 import { register as speed } from "./speed.js";
+import { register as keywords } from "./keywords.js";
 import { register as ga } from "./ga.js";
 import { register as setup } from "./setup.js";
 import { register as snapshot } from "./snapshot.js";
@@ -32,6 +33,7 @@ const MODULES: ToolModule[] = [
   diagnose,
   audit,
   speed,
+  keywords,
   ga,
   setup,
   snapshot,
