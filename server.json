@@ -3,14 +3,14 @@
   "name": "io.github.ajmalaksar25/searchlight",
   "title": "Searchlight",
   "description": "Find, explain and fix a site's SEO: crawl, Search Console, AI answers, Analytics, speed.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "websiteUrl": "https://searchlight.ajmalaksar.com",
   "repository": { "url": "https://github.com/ajmalaksar25/searchlight", "source": "github" },
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@ajmalaksar/searchlight",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "transport": { "type": "stdio" },
       "packageArguments": [
         { "type": "positional", "value": "serve" }
