@@ -7,7 +7,7 @@ import fake from "../test-support/fake-google.cjs";
 const { writeSiteJson } = await import("../dist/cache.js");
 const { reportWindows, collectReport } = await import("../dist/clientreport.js");
 const { renderReport, autoSummary, periodText } = await import("../dist/reporthtml.js");
-const { saveProfile, isBrand, brandTerms, loadWork } = await import("../dist/clients.js");
+const { saveProfile, loadProfile, isBrand, brandTerms, loadWork } = await import("../dist/clients.js");
 const { register } = await import("../dist/tools/report.js");
 fake.signIn();
 
@@ -156,6 +156,10 @@ test("work is logged once, removed exactly, and stays with its own site", async 
   assert.equal(loadWork(b).length, 0);
   await assert.rejects(call("work_log", { siteUrl: a, remove: { what: "Rewrote", date: "2026-11-01" } }), /No entry/);
   assert.equal((await call("work_log", { siteUrl: a, remove: { what: "Rewrote titles", date: "2026-11-01" } })).total, 0);
+  // The same site written another way is the same client; a folder of its own is not.
+  saveProfile("sc-domain:C.test", { client: "C" });
+  assert.equal(loadProfile("https://www.c.test/").client, "C");
+  assert.equal(loadProfile("https://c.test/shop/").client, undefined);
   saveProfile(a, { client: "A", notes: "x" });
   assert.deepEqual(saveProfile(a, { client: "" }), { notes: "x" });
 });

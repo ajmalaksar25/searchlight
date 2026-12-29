@@ -22,27 +22,34 @@ export interface WorkEntry {
   url?: string;
 }
 
+/** One client whichever way the site is written: sc-domain:a.com, https://a.com/ and https://www.a.com/ are the same. */
+function clientKey(siteUrl: string): string {
+  const address = siteUrl.replace(/^sc-domain:|^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "");
+  const [host, ...path] = address.split("/");
+  return `client:${[host.toLowerCase(), ...path].join("/")}`;
+}
+
 const PROFILE = "client.json";
 const WORK = "work.json";
 
-export const loadProfile = (siteUrl: string): ClientProfile => readSiteJson<ClientProfile>(siteUrl, PROFILE, {});
+export const loadProfile = (siteUrl: string): ClientProfile => readSiteJson<ClientProfile>(clientKey(siteUrl), PROFILE, {});
 
 /** Change only what is given. An empty value ("" or []) forgets that field. */
 export function saveProfile(siteUrl: string, change: ClientProfile): ClientProfile {
   const given = Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined));
   const merged = { ...loadProfile(siteUrl), ...given };
   const profile = Object.fromEntries(Object.entries(merged).filter(([, v]) => v.length)) as ClientProfile;
-  writeSiteJson(siteUrl, PROFILE, profile);
+  writeSiteJson(clientKey(siteUrl), PROFILE, profile);
   return profile;
 }
 
-export const loadWork = (siteUrl: string): WorkEntry[] => readSiteJson<WorkEntry[]>(siteUrl, WORK, []);
+export const loadWork = (siteUrl: string): WorkEntry[] => readSiteJson<WorkEntry[]>(clientKey(siteUrl), WORK, []);
 
 export function addWork(siteUrl: string, entries: WorkEntry[]): WorkEntry[] {
   const known = loadWork(siteUrl);
   const fresh = entries.filter((e) => !known.some((k) => k.date === e.date && k.what === e.what));
   const all = [...known, ...fresh].sort((a, b) => a.date.localeCompare(b.date));
-  writeSiteJson(siteUrl, WORK, all);
+  writeSiteJson(clientKey(siteUrl), WORK, all);
   return all;
 }
 
@@ -50,7 +57,7 @@ export function removeWork(siteUrl: string, entry: Pick<WorkEntry, "date" | "wha
   const all = loadWork(siteUrl);
   const kept = all.filter((e) => !(e.date === entry.date && e.what === entry.what));
   if (kept.length === all.length) throw new Error("No entry with that date and text. work_log without entries lists them.");
-  writeSiteJson(siteUrl, WORK, kept);
+  writeSiteJson(clientKey(siteUrl), WORK, kept);
   return kept;
 }
 
