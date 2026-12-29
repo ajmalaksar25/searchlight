@@ -1,0 +1,12 @@
+{
+  "name": "searchlight",
+  "description": "Searchlight, an SEO agent for your own sites.",
+  "owner": { "name": "Ajmal Aksar" },
+  "plugins": [
+    {
+      "name": "searchlight",
+      "source": "./",
+      "description": "Technical SEO that fixes itself: audit, explain, fix, deploy and verify."
+    }
+  ]
+}

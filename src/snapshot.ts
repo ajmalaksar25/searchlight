@@ -128,6 +128,8 @@ export interface ProgressReport {
     inspected: MetricDelta;
     clicks28d: NullableDelta;
     impressions28d: NullableDelta;
+    aiClicks28d: NullableDelta;
+    aiImpressions28d: NullableDelta;
   };
   issues: {
     resolved: SnapshotFinding[]; // in baseline, gone now
@@ -140,7 +142,8 @@ function delta(from: number, to: number): MetricDelta {
   return { from, to, change: to - from };
 }
 
-function nullableDelta(from: number | null, to: number | null): NullableDelta {
+/** `undefined`: a snapshot from before we stored that number. */
+function nullableDelta(from: number | null = null, to: number | null = null): NullableDelta {
   return from === null || to === null ? { from, to, change: null } : delta(from, to);
 }
 
@@ -188,6 +191,8 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
       inspected: delta(from.metrics.inspected, to.metrics.inspected),
       clicks28d: clicks,
       impressions28d: nullableDelta(from.metrics.impressions28d, to.metrics.impressions28d),
+      aiClicks28d: nullableDelta(from.metrics.aiClicks28d, to.metrics.aiClicks28d),
+      aiImpressions28d: nullableDelta(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
     },
     issues: { resolved, new: newly, persisting },
   };

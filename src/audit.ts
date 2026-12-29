@@ -72,7 +72,6 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
   Recipe: ["name", "image"],
   Event: ["name", "startDate"],
   JobPosting: ["title", "datePosted"],
-  FAQPage: ["mainEntity"],
   BreadcrumbList: ["itemListElement"],
   Organization: ["name"],
   LocalBusiness: ["name"],
@@ -82,6 +81,11 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
 /** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow. */
 export function hasRobotsDirective(value: string, directive: "noindex" | "nofollow"): boolean {
   return value.includes(directive) || /(^|,)\s*none\s*(,|$)/.test(value);
+}
+
+/** `nosnippet` or `max-snippet:0`: Google then shows no text, and may not use the page in AI Overviews or AI Mode. */
+export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string | null }): boolean {
+  return [p.metaRobots, p.xRobotsTag].some((v) => /\bnosnippet\b|\bmax-snippet\s*:\s*0(?!\d)/i.test(v ?? ""));
 }
 
 /** Parsed on-page signals shared by auditPage and the site crawler. */
@@ -381,6 +385,10 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     add("critical", "robots:noindex", "This page has a 'noindex' instruction", "A noindex instruction tells Google to keep this page out of search entirely.", "Remove the noindex if you want this page to rank.", src);
   }
 
+  if (!sig.noindex && hidesFromAi(sig)) {
+    add("warning", "robots:nosnippet", "This page forbids Google to quote it", "With nosnippet or max-snippet:0, Google shows no description under the link and may not use the page in AI Overviews or AI Mode.", "Remove it if you want the page quoted and cited. To hide one passage only, put data-nosnippet on that element.", [sig.metaRobots, sig.xRobotsTag].filter(Boolean).join(" | "));
+  }
+
   // --- headings ---
   if (sig.h1Count === 0) {
     add("warning", "h1:missing", "No H1 heading", "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1>.");
@@ -408,7 +416,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   // --- structured data ---
   if (sig.jsonLdTypes.length === 0 && sig.schemaInvalid === 0) {
-    add("info", "schema:none", "No structured data (schema.org)", "Structured data makes you eligible for rich results and helps AI engines understand and cite you.", "Add JSON-LD for the page type (Article, Product, FAQ, etc.).");
+    add("info", "schema:none", "No structured data (schema.org)", "Structured data makes a page eligible for rich results, such as prices, ratings or event dates under the link. Google says AI Overviews and AI Mode do not need it.", "Add JSON-LD if a type Google supports fits the page (Article, Product, Event, LocalBusiness, BreadcrumbList, ...). FAQ markup no longer shows anything in Google.");
   }
   if (sig.schemaInvalid > 0) {
     add("warning", "schema:invalid", `${sig.schemaInvalid} structured-data block${sig.schemaInvalid > 1 ? "s are" : " is"} invalid JSON`, "Google silently ignores structured data it can't parse, so you get zero rich-result benefit from it — and don't find out.", "Fix the JSON syntax in your JSON-LD <script> tags (validate with Google's Rich Results Test).");
@@ -429,7 +437,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   // --- content depth ---
   if (sig.wordCount < 300) {
-    add("warning", "content:thin", `Thin content (~${sig.wordCount} words)`, "Very short pages are often judged low-value and left unindexed ('Crawled - currently not indexed').", "Expand with genuinely useful, original content.");
+    add("info", "content:thin", `Little text in the HTML (~${sig.wordCount} words)`, "Google has no ideal page length, but a page that says little of its own is often left out of the index. If the page shows more text than this, it is added by scripts, and other crawlers may not see it.", "Check that the page answers what a visitor came for with something only you can say. Don't add words for length alone.");
   }
 
   // --- analytics tag ---

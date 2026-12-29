@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ajmalaksar25/searchlight",
+  "title": "Searchlight",
+  "description": "Find, explain and fix a site's SEO: crawl, Search Console, AI answers, Analytics, speed.",
+  "version": "0.1.0",
+  "websiteUrl": "https://searchlight.ajmalaksar.com",
+  "repository": { "url": "https://github.com/ajmalaksar25/searchlight", "source": "github" },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@ajmalaksar/searchlight",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "serve" }
+      ],
+      "environmentVariables": [
+        {
+          "name": "SEARCHLIGHT_PAGESPEED_API_KEY",
+          "description": "Google API key for the page speed tools. Optional.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "SEARCHLIGHT_ENABLE_SETUP",
+          "description": "Set to 1 to allow changes: submit sitemaps, verify a site, create a GA4 property.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

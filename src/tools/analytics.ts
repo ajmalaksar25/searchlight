@@ -40,11 +40,21 @@ export const register: ToolModule = (server, ctx) => {
         dimensions: z
           .array(z.enum(DIMENSIONS))
           .optional()
-          .describe("Group results by these. Omit for site-wide totals (or use preset)."),
+          .describe(
+            "Group results by these. Omit for site-wide totals (or use preset). brandedClassification splits searches " +
+              "for your name from the rest; hour covers the last 10 days."
+          ),
         type: z
-          .enum(["web", "image", "video", "news", "discover", "googleNews"])
+          .enum(["web", "image", "video", "news", "discover", "googleNews", "webMultimodal"])
           .optional()
-          .describe("Search type. Defaults to web."),
+          .describe("Search type. Defaults to web. webMultimodal is Lens, Circle to Search and image uploads."),
+        scope: z
+          .enum(["overall", "generativeAi"])
+          .optional()
+          .describe(
+            "'generativeAi' returns only what came from AI Overviews, AI Mode and Discover's AI features (from " +
+              "2026-05-18 on, no query dimension, no position; type web, webMultimodal or discover). 'overall' (default) already includes it."
+          ),
         dimensionFilters: z
           .array(
             z.object({
@@ -59,9 +69,9 @@ export const register: ToolModule = (server, ctx) => {
         startRow: z.number().int().min(0).optional().describe("For pagination. Default 0."),
         aggregationType: z.enum(["auto", "byPage", "byProperty"]).optional(),
         dataState: z
-          .enum(["final", "all"])
+          .enum(["final", "all", "hourly_all"])
           .optional()
-          .describe("'all' includes fresh, not-yet-finalized data."),
+          .describe("'all' includes fresh, not-yet-finalized data. Grouping by hour uses 'hourly_all' by itself."),
       },
     },
     async (args) => {
@@ -77,11 +87,12 @@ export const register: ToolModule = (server, ctx) => {
           endDate,
           dimensions: dims.length ? (dims as (typeof DIMENSIONS)[number][]) : undefined,
           type: args.type,
+          scope: args.scope,
           dimensionFilters: args.dimensionFilters,
           rowLimit: args.rowLimit,
           startRow: args.startRow,
           aggregationType: args.aggregationType,
-          dataState: args.dataState,
+          dataState: args.dataState ?? (dims.includes("hour") ? "hourly_all" : undefined),
         });
         return ok({
           siteUrl,

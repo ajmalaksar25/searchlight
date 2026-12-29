@@ -19,6 +19,7 @@ export function env(suffix: string): string | undefined {
  *
  *   ~/.searchlight/
  *     token.json          OAuth tokens (mode 0600)
+ *     client.json         the user's Google sign-in client (mode 0600)
  *     config.json         property registry + default site (this file)
  *     sites/<hash>/...     per-site cache, coverage, reports
  */
@@ -34,6 +35,8 @@ function resolveConfigDir(): string {
 
 export const CONFIG_DIR = resolveConfigDir();
 export const TOKEN_PATH = path.join(CONFIG_DIR, "token.json");
+/** The user's own Google sign-in client, saved by the first `login <file>`. */
+export const CLIENT_PATH = path.join(CONFIG_DIR, "client.json");
 export const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
 export const SITES_DIR = path.join(CONFIG_DIR, "sites");
 
@@ -84,16 +87,34 @@ export function defaultSite(cfg = loadConfig()): string | undefined {
   return cfg.defaultSite || env("DEFAULT_SITE") || undefined;
 }
 
-/** Resolve a user-supplied token that may be an alias or a raw property URL. */
+/**
+ * A site as people type it, in the form Search Console uses: "example.com" and "www.example.com" become the domain
+ * property, "https://example.com" gets its slash. Without this the same site would have two cache folders.
+ */
+export function normalizeSite(input: string): string {
+  const site = input.trim();
+  if (/^sc-domain:/i.test(site)) return site.toLowerCase();
+  if (/^https?:\/\//i.test(site)) return URL.canParse(site) ? new URL(site).href : site;
+  if (/^[^\s:/]+\.[^\s:/]+\/?$/.test(site)) return `sc-domain:${site.toLowerCase().replace(/^www\.|\/$/g, "")}`;
+  if (/^[^\s:/]+\.[^\s:/]+\//.test(site)) return normalizeSite(`https://${site}`);
+  return site;
+}
+
+/** Resolve a user-supplied token that may be an alias, a domain or a property URL. */
 export function resolveAlias(input: string, cfg = loadConfig()): string {
-  const hit = cfg.sites.find((s) => s.alias.toLowerCase() === input.toLowerCase());
-  return hit ? hit.siteUrl : input;
+  const hit = cfg.sites.find((s) => s.alias.toLowerCase() === input.trim().toLowerCase());
+  const site = hit ? hit.siteUrl : normalizeSite(input);
+  if (!site.includes(":")) {
+    const known = cfg.sites.map((s) => s.alias).join(", ");
+    throw new Error(`"${input}" is not a site or a saved alias. Use a domain such as example.com.${known ? ` Aliases: ${known}.` : ""}`);
+  }
+  return site;
 }
 
 export function addAlias(alias: string, siteUrl: string): ConfigFile {
   const cfg = loadConfig();
   const others = cfg.sites.filter((s) => s.alias.toLowerCase() !== alias.toLowerCase());
-  cfg.sites = [...others, { alias, siteUrl }];
+  cfg.sites = [...others, { alias, siteUrl: normalizeSite(siteUrl) }];
   saveConfig(cfg);
   return cfg;
 }

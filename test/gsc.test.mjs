@@ -14,7 +14,7 @@ test("rowsToObjects flattens keys and rounds ctr/position", () => {
 
 test("rowsToObjects defaults missing metrics to zero", () => {
   const out = rowsToObjects(["page"], [{ keys: ["/a"] }]);
-  assert.deepEqual(out[0], { page: "/a", clicks: 0, impressions: 0, ctr: 0, position: 0 });
+  assert.deepEqual(out[0], { page: "/a", clicks: 0, impressions: 0, ctr: 0 }); // no position is not position 0
 });
 
 test("daysAgo returns a YYYY-MM-DD string and is monotonic", () => {

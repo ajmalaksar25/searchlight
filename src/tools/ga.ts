@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import {
+  AI_ASSISTANTS,
   listProperties,
   runReport,
   gaErrorMessage,
@@ -34,17 +35,18 @@ export const register: ToolModule = (server, ctx) => {
   server.registerTool(
     "ga_report",
     {
-      title: "GA4 report (traffic / top pages / custom)",
+      title: "GA4 report (traffic / top pages / AI assistants / custom)",
       description:
         "GA4 reporting. For quick cases pass preset 'traffic' (sessions/users/views/engagement by channel — " +
-        "'is anyone coming, and from where') or 'top_pages' (most-visited pages). For custom analysis pass your " +
+        "'is anyone coming, and from where'), 'top_pages' (most-visited pages) or 'ai_assistants' (visits sent by ChatGPT, " +
+        "Perplexity, Claude, Gemini, Copilot and others, by landing page). For custom analysis pass your " +
         "own metrics (and optional dimensions), e.g. metrics ['sessions','totalUsers'], dimensions ['date'].",
       inputSchema: {
         propertyId: z.string().describe("GA4 property ID (digits only). Get it from ga_list_properties."),
         preset: z
-          .enum(["traffic", "top_pages"])
+          .enum(["traffic", "top_pages", "ai_assistants"])
           .optional()
-          .describe("Shortcut that fills metrics+dimensions: 'traffic' = by channel, 'top_pages' = by page."),
+          .describe("Shortcut that fills metrics+dimensions: 'traffic' = by channel, 'top_pages' = by page, 'ai_assistants' = by assistant and page."),
         metrics: z.array(z.string()).optional().describe("GA4 metric names. Required unless a preset is set."),
         dimensions: z.array(z.string()).optional().describe("GA4 dimension names, e.g. ['date','pagePath']."),
         orderByMetricDesc: z.string().optional().describe("Sort by this metric, descending."),
@@ -64,6 +66,22 @@ export const register: ToolModule = (server, ctx) => {
           metrics ??= ["screenPageViews", "sessions", "engagementRate"];
           orderByMetricDesc ??= "screenPageViews";
           limit ??= 25;
+        }
+        if (preset === "ai_assistants") {
+          const report = await runReport(propertyId, {
+            days,
+            dimensions: dimensions ?? ["sessionSource", "landingPage"],
+            metrics: metrics ?? ["sessions", "totalUsers", "keyEvents"],
+            limit: limit ?? 50,
+            orderByMetricDesc: orderByMetricDesc ?? "sessions",
+            sourceMatches: AI_ASSISTANTS,
+          });
+          return ok({
+            ...report,
+            note:
+              "The least it can be: assistants' apps often send no referrer, and those visits count as Direct. Clicks from " +
+              "Google's own AI answers count as Google search here; ai_visibility has those.",
+          });
         }
         if (!metrics?.length) return fail(new Error("Provide `metrics` (or a `preset`)."));
         return ok(await runReport(propertyId, { days, dimensions, metrics, limit, orderByMetricDesc }));

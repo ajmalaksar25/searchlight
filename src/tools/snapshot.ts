@@ -6,6 +6,7 @@ import {
   loadSnapshot,
   diffSnapshots,
 } from "../snapshot.js";
+import { updateCaveat } from "../ranking.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 /**
@@ -110,7 +111,9 @@ export const register: ToolModule = (server, ctx) => {
         const toSnap = loadSnapshot(resolved, toDate);
         if (!fromSnap) return fail(new Error(`No snapshot found for ${fromDate}. Available: ${dates.join(", ") || "none"}.`));
         if (!toSnap) return fail(new Error(`No snapshot found for ${toDate}. Available: ${dates.join(", ") || "none"}.`));
-        return ok(diffSnapshots(fromSnap, toSnap));
+        // The first snapshot's traffic is that of the 28 days before it, so an update then blurs the comparison too.
+        const trafficStart = new Date(Date.parse(fromDate) - 30 * 86_400_000).toISOString().slice(0, 10);
+        return ok({ ...diffSnapshots(fromSnap, toSnap), ...(await updateCaveat(trafficStart, toDate)) });
       } catch (e) {
         return fail(e);
       }

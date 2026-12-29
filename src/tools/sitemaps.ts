@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { writeEnabled } from "../auth.js";
+import { submitIndexNow } from "../indexnow.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 export const register: ToolModule = (server, ctx) => {
@@ -77,6 +78,28 @@ export const register: ToolModule = (server, ctx) => {
         const gsc = await ctx.gsc();
         await gsc.sitemaps.delete({ siteUrl: resolved, feedpath });
         return ok({ deleted: feedpath, siteUrl: resolved });
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "submit_indexnow",
+    {
+      title: "Tell Bing and others about changed pages (IndexNow)",
+      description:
+        "Notify Bing and the other IndexNow engines of URLs that were added, changed or removed. Google does not take " +
+        "part: use submit_sitemap for Google. The first call sends nothing and returns a small key file to publish on the " +
+        "site. Send only URLs that really changed, after the deploy is live. Confirm with the user first.",
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        urls: z.array(z.string()).min(1).max(10_000).describe("Full URLs that changed, all on one host."),
+      },
+    },
+    async ({ siteUrl, urls }) => {
+      try {
+        return ok(await submitIndexNow(ctx.resolveSite(siteUrl).siteUrl, urls));
       } catch (e) {
         return fail(e);
       }

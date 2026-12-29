@@ -30,7 +30,7 @@ export interface AnalyticsRow {
   clicks?: number | null;
   impressions?: number | null;
   ctr?: number | null;
-  position?: number | null;
+  position?: number | null; // absent for Discover, Google News and generative AI
 }
 
 /** Flatten GSC rows into plain objects keyed by the requested dimensions. */
@@ -46,7 +46,7 @@ export function rowsToObjects(
     o.clicks = r.clicks ?? 0;
     o.impressions = r.impressions ?? 0;
     o.ctr = round(r.ctr ?? 0, 4);
-    o.position = round(r.position ?? 0, 1);
+    if (r.position != null) o.position = round(r.position, 1);
     return o;
   });
 }
@@ -58,6 +58,8 @@ export const DIMENSIONS = [
   "device",
   "searchAppearance",
   "date",
+  "hour",
+  "brandedClassification",
 ] as const;
 
 export const FILTER_OPERATORS = [
@@ -77,7 +79,9 @@ export interface SearchAnalyticsArgs {
   startDate?: string;
   endDate?: string;
   dimensions?: Dimension[];
-  type?: "web" | "image" | "video" | "news" | "discover" | "googleNews";
+  type?: "web" | "image" | "video" | "news" | "discover" | "googleNews" | "webMultimodal";
+  /** "generativeAi": only AI Overviews, AI Mode and Discover's AI features. No position, no queries, from AI_DATA_START on. */
+  scope?: "overall" | "generativeAi";
   dimensionFilters?: {
     dimension: Dimension;
     operator?: FilterOperator;
@@ -86,8 +90,11 @@ export interface SearchAnalyticsArgs {
   rowLimit?: number;
   startRow?: number;
   aggregationType?: "auto" | "byPage" | "byProperty";
-  dataState?: "final" | "all";
+  dataState?: "final" | "all" | "hourly_all";
 }
+
+/** The first day Google has generative AI numbers for. */
+export const AI_DATA_START = "2026-05-18";
 
 /** Run a Search Analytics query, mapping our args onto the GSC request body. */
 export async function runSearchAnalytics(
@@ -95,7 +102,8 @@ export async function runSearchAnalytics(
 ): Promise<searchconsole_v1.Schema$SearchAnalyticsQueryResponse> {
   const gsc = await gscClient();
   const dimensions = args.dimensions ?? [];
-  const requestBody: searchconsole_v1.Schema$SearchAnalyticsQueryRequest = {
+  // `scope` is newer than the types of @googleapis/searchconsole.
+  const requestBody: searchconsole_v1.Schema$SearchAnalyticsQueryRequest & { scope?: string } = {
     startDate: args.startDate ?? daysAgo(29),
     endDate: args.endDate ?? daysAgo(2),
     dimensions,
@@ -103,6 +111,7 @@ export async function runSearchAnalytics(
     startRow: args.startRow ?? 0,
   };
   if (args.type) requestBody.type = args.type;
+  if (args.scope) requestBody.scope = args.scope;
   if (args.aggregationType) requestBody.aggregationType = args.aggregationType;
   if (args.dataState) requestBody.dataState = args.dataState;
   if (args.dimensionFilters?.length) {

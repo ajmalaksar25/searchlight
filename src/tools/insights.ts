@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
 import { runSearchAnalytics, allSearchRows, rowsToObjects, daysAgo, lastDays } from "../gsc.js";
+import { updateCaveat } from "../ranking.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 export const register: ToolModule = (server, ctx) => {
@@ -78,7 +79,8 @@ export const register: ToolModule = (server, ctx) => {
       title: "Compare periods",
       description:
         "Compare the most recent N days against the preceding N days. Returns total clicks/impressions deltas " +
-        "plus the biggest gainers and losers for the chosen dimension.",
+        "plus the biggest gainers and losers for the chosen dimension, and names any Google ranking update that was " +
+        "rolling out in either window.",
       inputSchema: {
         siteUrl: siteUrlOptional,
         dimension: z.enum(["query", "page"]).optional().describe("Default query."),
@@ -100,11 +102,12 @@ export const register: ToolModule = (server, ctx) => {
         const prevWindow = { siteUrl: resolved, startDate: prevStart, endDate: prevEnd };
         // Totals need their own queries: Google leaves rare queries out of the per-query rows,
         // and counts an impression once per page in the per-page rows.
-        const [cur, prev, curTotal, prevTotal] = await Promise.all([
+        const [cur, prev, curTotal, prevTotal, caveat] = await Promise.all([
           allSearchRows({ ...curWindow, dimensions: [dim] }),
           allSearchRows({ ...prevWindow, dimensions: [dim] }),
           runSearchAnalytics(curWindow),
           runSearchAnalytics(prevWindow),
+          updateCaveat(prevStart, curEnd),
         ]);
 
         const curRows = rowsToObjects([dim], cur);
@@ -138,6 +141,7 @@ export const register: ToolModule = (server, ctx) => {
           siteUrl: resolved,
           windows: { current: [curStart, curEnd], previous: [prevStart, prevEnd] },
           totals,
+          ...caveat,
           gainers: movers.filter((m) => m.clicksDelta > 0).sort((a, b) => b.clicksDelta - a.clicksDelta).slice(0, top),
           losers: movers.filter((m) => m.clicksDelta < 0).sort((a, b) => a.clicksDelta - b.clicksDelta).slice(0, top),
         });

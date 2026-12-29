@@ -1,5 +1,6 @@
 import type { Finding, Severity } from "./diagnose.js";
 import { crawlStatus, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
+import { hidesFromAi } from "./audit.js";
 import { normKey } from "./util/web.js";
 
 /**
@@ -10,7 +11,7 @@ import { normKey } from "./util/web.js";
  * use the same shape as diagnose_site, ranked by severity then affected-page
  * count ("fix these first"). Pure-crawl signals only — cross-source (sitemap ×
  * GSC × crawl) reconciliation is diagnose_site's job, so the two don't
- * double-count. See ROADMAP §P1.3/§P1.4.
+ * double-count.
  */
 
 export interface SiteAudit {
@@ -259,6 +260,9 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache): { audit: SiteAudit; r
   // --- indexability ---
   const noidx = records.filter((r) => r.status === 200 && r.noindex);
   add("warning", "index:noindex", noidx, `${noidx.length} crawlable page${noidx.length > 1 ? "s have" : " has"} a noindex instruction`, "These pages load fine but tell Google to keep them out of search (via meta robots or X-Robots-Tag). Fine if intentional, a silent traffic leak if not.", "Confirm each of these should be hidden; remove the noindex from any that should rank.", { detail: (r) => ({ metaRobots: r.metaRobots, xRobotsTag: r.xRobotsTag }) });
+
+  const noSnippet = records.filter((r) => r.status === 200 && !r.noindex && hidesFromAi(r));
+  add("warning", "index:nosnippet", noSnippet, `${noSnippet.length} page${noSnippet.length > 1 ? "s forbid" : " forbids"} Google to quote ${noSnippet.length > 1 ? "them" : "it"}`, "With nosnippet or max-snippet:0, Google shows no description under the link and may not use the page in AI Overviews or AI Mode.", "Remove it from pages you want quoted and cited. To hide one passage only, put data-nosnippet on that element.", { detail: (r) => ({ metaRobots: r.metaRobots, xRobotsTag: r.xRobotsTag }) });
 
   // --- structured data validity ---
   const invalidSchema = records.filter((r) => r.schemaInvalid > 0);

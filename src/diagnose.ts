@@ -9,7 +9,9 @@ import {
 } from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
 import { addSitemap, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
-import { FETCH_TIMEOUT_MS, normKey, robotsBlocks, parseRobotsGroups } from "./util/web.js";
+import { FETCH_TIMEOUT_MS, normKey, robotsBlocks } from "./util/web.js";
+import { blockedCrawlers } from "./aicrawlers.js";
+import { aiTotals } from "./aitraffic.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
@@ -43,6 +45,8 @@ export interface Diagnosis {
     knownUrls: number;
     clicks28d: number | null; // null = Search Console could not be read
     impressions28d: number | null;
+    aiClicks28d: number | null; // the part of the two above that came from Google's AI answers
+    aiImpressions28d: number | null;
     topQueries: string[];
   };
   triage: {
@@ -432,54 +436,47 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     }
   }
 
-  // --- AI visibility: llms.txt + AI-crawler access ---
+  // --- who robots.txt keeps out ---
   const primaryHost = hosts[0];
-  if (primaryHost) {
-    const AI_BOTS: Record<string, string> = {
-      gptbot: "OpenAI GPTBot",
-      "oai-searchbot": "OpenAI SearchBot",
-      claudebot: "Anthropic ClaudeBot",
-      "anthropic-ai": "Anthropic",
-      "google-extended": "Google Gemini",
-      perplexitybot: "Perplexity",
-      ccbot: "Common Crawl",
-      bytespider: "ByteDance",
-      "applebot-extended": "Apple AI",
-    };
-    const body = robotsBodies[primaryHost];
-    if (body) {
-      const groups = parseRobotsGroups(body);
-      const blocked: string[] = [];
-      for (const [ua, name] of Object.entries(AI_BOTS)) {
-        const g = groups[ua];
-        if (g && robotsBlocks("/", g.disallow, g.allow)) blocked.push(name);
-      }
-      if (blocked.length) {
-        findings.push({
-          id: "ai:blocked-crawlers",
-          severity: "info",
-          title: `robots.txt blocks ${blocked.length} AI crawler${blocked.length > 1 ? "s" : ""}`,
-          why: `${blocked.join(", ")} ${blocked.length > 1 ? "are" : "is"} disallowed — that keeps you out of those AI answers and citations. Fine if deliberate, a visibility loss if not.`,
-          whatToDo: "To appear in AI answers, remove the Disallow for these bots; if you're deliberately protecting content, this is working as intended.",
-          count: blocked.length,
-        });
-      }
-    }
-    const llms = await probe(`https://${primaryHost}/llms.txt`);
-    if (llms.status !== 200) {
-      findings.push({
-        id: "ai:llms-txt",
-        severity: "info",
-        title: "No llms.txt",
-        why: "llms.txt is an emerging convention that points AI assistants at the pages that matter and how to read your site — a low-cost signal for AI visibility.",
-        whatToDo: "Optionally add /llms.txt listing your key pages and a short site description (see llmstxt.org).",
-      });
-    }
+  const access = blockedCrawlers(robotsBodies[primaryHost] ?? "");
+  if (access.googleBlocked) {
+    findings.push({
+      id: "robots:google-blocked",
+      severity: "critical",
+      title: `robots.txt on ${primaryHost} keeps Google out of the home page`,
+      why: "Google may not read the page most of your links lead to, so it can't see what the site is about or find the pages behind it.",
+      whatToDo: "Remove the 'Disallow: /' that applies to Googlebot (or to 'User-agent: *'). It is often left over from a test site.",
+    });
+  }
+  if (access.search.length) {
+    const n = access.search.length;
+    findings.push({
+      id: "ai:blocked-crawlers",
+      severity: "warning",
+      title: `robots.txt blocks ${n} crawler${n > 1 ? "s" : ""} that AI assistants search with`,
+      why: `${access.search.join(", ")} may not read the site, so those assistants can hardly show or link it when someone asks about what you do.`,
+      whatToDo: "Allow these crawlers if you want to appear in their answers. They are separate from the crawlers that collect training text, which can stay blocked.",
+      count: n,
+    });
+  }
+  if (access.training.length) {
+    findings.push({
+      id: "ai:training-blocked",
+      severity: "info",
+      title: `robots.txt opts out of AI training (${access.training.length} crawler${access.training.length > 1 ? "s" : ""})`,
+      why:
+        `${access.training.join(", ")}: this keeps your text out of future models. It does not remove you from Google Search, AI Overviews, AI Mode or ChatGPT search.` +
+        (access.training.some((n) => n.includes("Google-Extended")) ? " Google-Extended does also keep the Gemini app from looking you up." : ""),
+      whatToDo: "Nothing, if you meant it.",
+      count: access.training.length,
+    });
   }
 
   // --- traffic ---
   let clicks: number | null = null;
   let impressions: number | null = null;
+  let aiClicks: number | null = null;
+  let aiImpressions: number | null = null;
   let topQueries: string[] = [];
   const window: SearchAnalyticsArgs = {
     siteUrl,
@@ -511,6 +508,13 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
         whatToDo: "Check auth_status, and that this Google account can open the property.",
         technical: e instanceof Error ? e.message : String(e),
       });
+  }
+  if (clicks !== null) {
+    try {
+      ({ clicks: aiClicks, impressions: aiImpressions } = await aiTotals(window));
+    } catch {
+      /* the numbers stay null: not read, which is not the same as none */
+    }
   }
   if (impressions !== null && impressions < 10) {
     findings.push({
@@ -563,6 +567,8 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
       knownUrls: Object.keys(cov).length,
       clicks28d: clicks,
       impressions28d: impressions,
+      aiClicks28d: aiClicks,
+      aiImpressions28d: aiImpressions,
       topQueries,
     },
     triage: {

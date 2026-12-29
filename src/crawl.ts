@@ -14,7 +14,7 @@ import { FETCH_TIMEOUT_MS, fetchText, extractLocs, parseRobotsGroups, robotsBloc
  * homepage (so a fresh, never-submitted site isn't thin) unioned with the
  * GSC-derived candidate set when available. Bounded + resumable across calls so
  * long crawls advance in batches (mirrors refreshCoverage). Feeds site_audit and
- * crawl-aware diagnose_site. See ROADMAP §P1.
+ * crawl-aware diagnose_site.
  */
 
 const UA = "searchlight site crawler";
@@ -92,7 +92,7 @@ function hostOf(url: string): string | null {
 }
 
 /** Same-site predicate. URL-prefix props => same host; domain props => host or any subdomain. */
-function boundaryFor(siteUrl: string): (url: string) => boolean {
+export function boundaryFor(siteUrl: string): (url: string) => boolean {
   if (siteUrl.startsWith("sc-domain:")) {
     const d = siteUrl.slice("sc-domain:".length).toLowerCase();
     return (url) => {

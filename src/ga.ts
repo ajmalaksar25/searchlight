@@ -123,10 +123,14 @@ export interface GaReportRow {
   [key: string]: string | number;
 }
 
+/** Session sources of AI assistants, as GA4 records them (a host name, or a utm_source such as "chatgpt.com"). */
+export const AI_ASSISTANTS =
+  "(chatgpt|openai|perplexity|claude\\.ai|gemini\\.google|bard\\.google|copilot|meta\\.ai|grok|deepseek|mistral\\.ai)";
+
 /** Run a GA4 report and flatten rows to plain objects keyed by dimension/metric name. */
 export async function runReport(
   propertyId: string,
-  opts: { days?: number; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string }
+  opts: { days?: number; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string }
 ): Promise<{ rows: GaReportRow[]; totals: GaReportRow }> {
   const data = await gaData();
   const dims = opts.dimensions ?? [];
@@ -139,6 +143,11 @@ export async function runReport(
     limit: String(opts.limit ?? 100),
     metricAggregations: ["TOTAL"],
   };
+  if (opts.sourceMatches) {
+    body.dimensionFilter = {
+      filter: { fieldName: "sessionSource", stringFilter: { matchType: "PARTIAL_REGEXP", value: opts.sourceMatches } },
+    };
+  }
   if (opts.orderByMetricDesc) {
     body.orderBys = [{ metric: { metricName: opts.orderByMetricDesc }, desc: true }];
   }

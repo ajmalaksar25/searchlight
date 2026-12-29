@@ -1,6 +1,7 @@
 {
   "name": "@ajmalaksar/searchlight",
   "version": "0.1.0",
+  "mcpName": "io.github.ajmalaksar25/searchlight",
   "description": "Searchlight: an autonomous technical-SEO and analytics agent (MCP server). Detect indexing, canonical, redirect, sitemap, speed and on-page issues, then fix them in your repo, deploy, and verify. Works with Claude Code, Codex, and any MCP client.",
   "type": "module",
   "bin": {
@@ -29,6 +30,7 @@
     "start": "node dist/index.js serve",
     "keys:sync": "node scripts/sync-keys.mjs",
     "test": "npm run build && node --test",
+    "version": "node scripts/sync-version.mjs && git add .claude-plugin/plugin.json server.json",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -38,6 +40,9 @@
     "seo",
     "google-search-console",
     "ga4",
+    "ai-overviews",
+    "ai-visibility",
+    "indexnow",
     "indexing",
     "core-web-vitals",
     "search-analytics",

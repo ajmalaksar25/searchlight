@@ -4,6 +4,7 @@ import { register as diagnostics } from "./diagnostics.js";
 import { register as sites } from "./sites.js";
 import { register as analytics } from "./analytics.js";
 import { register as insights } from "./insights.js";
+import { register as visibility } from "./visibility.js";
 import { register as inspection } from "./inspection.js";
 import { register as coverage } from "./coverage.js";
 import { register as crawl } from "./crawl.js";
@@ -27,6 +28,7 @@ const MODULES: ToolModule[] = [
   sites,
   analytics,
   insights,
+  visibility,
   inspection,
   coverage,
   crawl,

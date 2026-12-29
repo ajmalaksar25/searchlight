@@ -3,7 +3,7 @@ import http from "node:http";
 import { URL } from "node:url";
 import fs from "node:fs";
 import type { auth } from "@googleapis/searchconsole";
-import { CONFIG_DIR, TOKEN_PATH, env, writeJson } from "./config.js";
+import { CLIENT_PATH, CONFIG_DIR, TOKEN_PATH, env, writeJson } from "./config.js";
 import { pagespeedApiKey } from "./keys.js";
 
 /**
@@ -78,23 +78,30 @@ interface ClientCreds {
   clientSecret: string;
 }
 
-/**
- * Read the bundled Tier-1 client shipped with the package (gitignored in source,
- * included in the npm tarball). Lives at the package root, one level above dist/.
- */
-function readBundledClientFile(): ClientCreds | null {
+/** Read a client file as Google Cloud lets you download it, or null when it is missing or something else. */
+function readClientFile(file: string | URL): ClientCreds | null {
   try {
-    const raw = JSON.parse(
-      fs.readFileSync(new URL("../bundled-client.json", import.meta.url), "utf8")
-    );
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const block = raw.installed || raw.web || raw;
     if (block?.client_id && block?.client_secret) {
       return { clientId: block.client_id, clientSecret: block.client_secret };
     }
   } catch {
-    /* no bundled client present */
+    /* absent or not JSON */
   }
   return null;
+}
+
+/** Keep the user's downloaded client, so neither later sign-ins nor the MCP client's config need its path. */
+export function saveClientFile(file: string): void {
+  const creds = readClientFile(file);
+  if (!creds) {
+    throw new Error(
+      `${file} is not a Google sign-in client. Download the JSON of an OAuth client of type "Desktop app" from ` +
+        "https://console.cloud.google.com/auth/clients and pass its path."
+    );
+  }
+  writeJson(CLIENT_PATH, { installed: { client_id: creds.clientId, client_secret: creds.clientSecret } }, 0o600);
 }
 
 /**
@@ -102,7 +109,8 @@ function readBundledClientFile(): ClientCreds | null {
  * Precedence (see SPEC §5.5/§5.6):
  *   1. SEARCHLIGHT_OAUTH_CLIENT_ID + SEARCHLIGHT_OAUTH_CLIENT_SECRET
  *   2. SEARCHLIGHT_OAUTH_CREDENTIALS = path to client_secret.json (installed|web block)
- *   3. bundled Tier-1 client: SEARCHLIGHT_BUNDLED_CLIENT_ID/SECRET, then bundled-client.json
+ *   3. the client saved by `searchlight login <client_secret.json>`
+ *   4. bundled Tier-1 client: SEARCHLIGHT_BUNDLED_CLIENT_ID/SECRET, then bundled-client.json
  */
 function loadClientCredentials(): ClientCreds {
   const id = env("OAUTH_CLIENT_ID");
@@ -110,24 +118,18 @@ function loadClientCredentials(): ClientCreds {
   if (id && secret) return { clientId: id, clientSecret: secret };
 
   const credPath = env("OAUTH_CREDENTIALS");
-  if (credPath && fs.existsSync(credPath)) {
-    const raw = JSON.parse(fs.readFileSync(credPath, "utf8"));
-    const block = raw.installed || raw.web || raw;
-    if (block?.client_id && block?.client_secret) {
-      return { clientId: block.client_id, clientSecret: block.client_secret };
-    }
-  }
+  const own = (credPath && readClientFile(credPath)) || readClientFile(CLIENT_PATH);
+  if (own) return own;
 
   const bundledId = env("BUNDLED_CLIENT_ID");
   const bundledSecret = env("BUNDLED_CLIENT_SECRET");
   if (bundledId && bundledSecret) return { clientId: bundledId, clientSecret: bundledSecret };
 
-  const bundledFile = readBundledClientFile();
+  const bundledFile = readClientFile(new URL("../bundled-client.json", import.meta.url)); // package root
   if (bundledFile) return bundledFile;
 
   throw new Error(
-    "Missing OAuth client credentials. Set SEARCHLIGHT_OAUTH_CLIENT_ID and SEARCHLIGHT_OAUTH_CLIENT_SECRET, " +
-      "or set SEARCHLIGHT_OAUTH_CREDENTIALS to the path of the client_secret JSON downloaded from Google Cloud."
+    "Signing in needs your own Google sign-in client, once (about 5 minutes, free).\n" + CLIENT_STEPS + "\n" + NO_SIGN_IN
   );
 }
 
@@ -171,7 +173,7 @@ let cached: { token: string; client: OAuth2Client } | null = null;
 export async function getAuthClient(): Promise<OAuth2Client> {
   if (!hasToken()) {
     throw new Error(
-      "Not authenticated. Run `searchlight login`, or ask me to log you in (the auth_login tool)."
+      `Not signed in to Google. Run \`searchlight login\`, or ask me to log you in (the auth_login tool). ${NO_SIGN_IN}`
     );
   }
   const OAuth2 = await loadOAuth2();
@@ -302,6 +304,19 @@ export function logout(): void {
   if (fs.existsSync(TOKEN_PATH)) fs.rmSync(TOKEN_PATH);
 }
 
+/** What a new user does in Google Cloud. Personal mode has no weekly expiry, unlike an External app in testing. */
+export const CLIENT_STEPS = [
+  "1. Open https://console.cloud.google.com/auth/overview/personal in a new Google Cloud project, signed in with the",
+  "   account that has your Search Console. Create the app in Personal mode, with a client of type Desktop app.",
+  "2. Download the client's JSON file.",
+  "3. In the same project, turn on the Google APIs:",
+  "   https://console.cloud.google.com/flows/enableapi?apiid=searchconsole.googleapis.com,analyticsdata.googleapis.com,analyticsadmin.googleapis.com,siteverification.googleapis.com",
+  "4. Run `searchlight login <path to that file>`, or give me the path (the auth_login tool). It is remembered.",
+].join("\n");
+
+export const NO_SIGN_IN =
+  "Without signing in you can already use crawl_site, site_audit, export_report, audit_page, keyword_ideas and google_updates.";
+
 export type SetupState =
   | "needs_oauth_client"
   | "needs_login"
@@ -314,8 +329,7 @@ export function setupState(): { state: SetupState; nextStep: string } {
     return {
       state: "needs_oauth_client",
       nextStep:
-        "Set SEARCHLIGHT_OAUTH_CLIENT_ID and SEARCHLIGHT_OAUTH_CLIENT_SECRET (or SEARCHLIGHT_OAUTH_CREDENTIALS). " +
-        "Run `searchlight setup` for a guided walkthrough.",
+        `${NO_SIGN_IN} For Search Console and Analytics data, create a Google sign-in client once:\n${CLIENT_STEPS}`,
     };
   }
   if (!hasToken()) {

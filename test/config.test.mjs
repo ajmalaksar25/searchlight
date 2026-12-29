@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolveAlias, defaultSite, siteDir } from "../dist/config.js";
+import { resolveAlias, normalizeSite, defaultSite, siteDir } from "../dist/config.js";
 
 const cfg = {
   defaultSite: undefined,
@@ -20,6 +20,16 @@ test("resolveAlias is case-insensitive", () => {
 
 test("resolveAlias passes through a non-alias unchanged", () => {
   assert.equal(resolveAlias("https://other.example/", cfg), "https://other.example/");
+});
+
+test("a site can be typed the way people write it", () => {
+  for (const typed of ["example.com", "www.Example.com", "example.com/", " sc-domain:Example.com "]) {
+    assert.equal(normalizeSite(typed), "sc-domain:example.com", typed);
+  }
+  assert.equal(normalizeSite("https://example.com"), "https://example.com/");
+  assert.equal(normalizeSite("example.com/blog/"), "https://example.com/blog/");
+  assert.equal(normalizeSite("sc-creator-profile:abc"), "sc-creator-profile:abc");
+  assert.throws(() => resolveAlias("blgo", cfg), /not a site or a saved alias.*blog, shop/);
 });
 
 test("defaultSite prefers config over nothing", () => {

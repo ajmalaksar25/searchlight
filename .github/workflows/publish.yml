@@ -2,7 +2,8 @@ name: Publish to npm
 
 # npm trusts this workflow, so there is no token to store or renew. Set up once with:
 #   npm trust github @ajmalaksar/searchlight --repo ajmalaksar25/searchlight --file publish.yml --allow-publish
-# To release: merge a version bump, then push its tag (v0.1.1).
+# To release: merge a version bump (`npm version`), then push its tag (v0.1.1).
+# The MCP Registry trusts this workflow in the same way, by the repository owner's name in server.json.
 # The package has no bundled Google client: bundled-client.json is not in the repository.
 
 on:
@@ -27,6 +28,7 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: node scripts/sync-version.mjs --check
       - run: npm ci
       - run: npm test
       - run: node scripts/check-package.mjs
@@ -34,3 +36,34 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+  registry: # the MCP Registry, where clients look for servers
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # how the registry recognises this workflow
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o "$archive.sigstore.json" "$base/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+      - name: Wait until npm serves the new version
+        timeout-minutes: 10
+        run: until npm view "@ajmalaksar/searchlight@${GITHUB_REF_NAME#v}" version | grep -q .; do sleep 15; done
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish
