@@ -49,7 +49,8 @@ test("sign-in ignores a callback it did not start", { timeout: 10000 }, async ()
   google.auth.OAuth2.prototype.getToken = async ({ code, codeVerifier }) => (codes.push([code, codeVerifier]), { tokens: { access_token: "a", refresh_token: "r", scope: "s1" } });
   const { done, url, state, callback } = await beginLogin();
   assert.equal((await fetch(`${callback}?code=someone-elses`)).status, 404);
-  await fetch(`${callback}?code=mine&state=${state}`);
+  const page = await (await fetch(`${callback}?code=mine&state=${state}`)).text();
+  assert.match(page, /Searchlight is connected[\s\S]*searchlight\.ajmalaksar\.com\/privacy/, "the page links the privacy policy");
   const result = await done;
   assert.equal(codes.length, 1);
   const [code, verifier] = codes[0];
@@ -134,7 +135,8 @@ test("Searchlight's shared client asks for Search Console only, and its token is
 
 test("a declined sign-in closes its local server", { timeout: 10000 }, async () => {
   const { done, state, callback } = await beginLogin();
-  await fetch(`${callback}?error=access_denied&state=${state}`);
+  const page = await (await fetch(`${callback}?error=access_denied%3Cb%3E&state=${state}`)).text();
+  assert.match(page, /not connected[\s\S]*Google answered: access_deniedb\./, "nothing from the address is run as HTML");
   await assert.rejects(done, /access_denied/);
   assert.equal(await refused(callback), true);
 });

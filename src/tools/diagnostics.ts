@@ -9,6 +9,7 @@ import {
   pageSpeedKeySet,
   setupState,
   startLogin,
+  PRIVACY_NOTICE,
   usesSharedClient,
   OWN_CLIENT_FOR_ANALYTICS,
   saveClientFile,
@@ -58,7 +59,7 @@ export const register: ToolModule = (server, ctx) => {
         "Sign in to Google in the browser, right from here — no terminal needed. Opens the consent " +
         "screen, captures the token on a localhost callback, and stores it. Use when auth_status says needs_login. " +
         "Pass clientFile only when the user made their own Google sign-in client (auth_status has the steps and says when it is needed). " +
-        "If sign-in is still waiting, returns the link: show it to the user, and check auth_status once they are done.",
+        "If sign-in is still waiting, returns the link and a privacy notice: show both to the user, and check auth_status once they are done.",
       inputSchema: {
         clientFile: z.string().optional().describe("Path of the user's own client_secret JSON file from Google Cloud. Remembered after the first time."),
       },
@@ -77,6 +78,7 @@ export const register: ToolModule = (server, ctx) => {
             ok: false,
             status: "waiting_for_browser",
             signInUrl: login.authUrl,
+            privacy: PRIVACY_NOTICE,
             nextStep: "Open signInUrl in a browser on this computer and finish signing in, then call auth_status.",
           }
         );

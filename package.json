@@ -1,6 +1,6 @@
 {
   "name": "@ajmalaksar/searchlight",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "mcpName": "io.github.ajmalaksar25/searchlight",
   "description": "Free, local SEO MCP server and CLI for Claude. Analyze Google Search Console and GA4, audit websites, explain traffic changes, write client reports and verify fixes.",
   "type": "module",
