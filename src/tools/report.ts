@@ -7,7 +7,7 @@ import { ok, fail } from "../util/result.js";
 import { CONFIG_DIR } from "../config.js";
 import { addWork, loadProfile, loadWork, removeWork, saveProfile } from "../clients.js";
 import { collectReport } from "../clientreport.js";
-import { autoSummary, renderReport } from "../reporthtml.js";
+import { autoSummary, opening, renderReport } from "../reporthtml.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 const DAY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => new Date(d).toJSON()?.startsWith(d), "not a real date");
@@ -68,7 +68,7 @@ export const register: ToolModule = (server, ctx) => {
           .array(z.object({ what: z.string().min(3).max(300), date: DAY.optional().describe("YYYY-MM-DD. Default today."), url: z.string().optional() }))
           .max(50)
           .optional()
-          .describe("Work to add, in words a client understands. Only what someone told you was done, or you did."),
+          .describe("Work to add, in words a client understands, with the page's full address as url when it is about one page: the report marks that page. Only what someone told you was done, or you did."),
         remove: z.object({ date: DAY, what: z.string() }).optional().describe("One entry to take out, exactly as listed."),
       },
     },
@@ -90,9 +90,9 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Client report (a file to send or print)",
       description:
-        "Write a plain-language search report as one HTML file, for a client who is not technical: results against the period " +
-        "before, business results, work done, searches, pages, AI answers, website health and next steps. Opens in any browser " +
-        "and prints to PDF. Works with whatever is connected and says what was not measured. Returns the file's path and the " +
+        "Write a plain-language search report as one HTML file in the client's colour, for a client who is not technical. Every " +
+        "visit from Google is drawn as a dot on its day, with the work done marked underneath; then business results, who came, " +
+        "where they landed, AI answers, website health and next steps. Opens in any browser and prints to three A4 pages or so. Works with whatever is connected and says what was not measured. Returns the file's path and the " +
         "numbers in it. Call it with preview: true first, agree the summary and next steps with the person, then write it.",
       inputSchema: {
         siteUrl: siteUrlOptional,
@@ -103,13 +103,13 @@ export const register: ToolModule = (server, ctx) => {
           .string()
           .max(900)
           .optional()
-          .describe("2 or 3 sentences for the top: what happened, whether it matters, what is uncertain. Only claims the numbers support."),
+          .describe("2 or 3 sentences under the headline, which the report writes itself (`headline` in the preview; don't repeat it): what else happened, whether it matters, what is uncertain. Only claims the numbers support."),
         workDone: z.array(z.string().max(300)).max(12).optional().describe("Work not in work_log yet. Never invent any."),
         nextSteps: z
           .array(z.object({ what: z.string().max(300), who: z.string().max(60).optional() }))
           .max(6)
           .optional()
-          .describe("What happens next and who does it."),
+          .describe("What happens next and who does it. What the client must do goes on the first page: give their name, or 'you', as who."),
         folder: z.string().optional().describe("Where to save. Default: Documents/Searchlight reports."),
       },
     },
@@ -127,8 +127,8 @@ export const register: ToolModule = (server, ctx) => {
           !data.work.length && !workDone?.length && "What work was done in this period.",
           !nextSteps?.length && "What happens next, and who does it.",
         ].filter(Boolean);
-        const { daily, ...numbers } = data;
-        if (preview) return ok({ suggestedSummary: autoSummary(data, profile.client || host), askFirst: ask, ...numbers });
+        const { daily, dailyShown, ...numbers } = data;
+        if (preview) return ok({ headline: opening(data, profile.client || host).text, suggestedSummary: autoSummary(data, profile.client || host), askFirst: ask, ...numbers });
 
         const dir = folder ?? reportsDir();
         fs.mkdirSync(dir, { recursive: true });

@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "skill",
+    "licenses",
     "bundled-client.json",
     "bundled-keys.json",
     "README.md",

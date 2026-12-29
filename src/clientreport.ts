@@ -22,6 +22,12 @@ export interface Pair {
   before: number | null; // null = nothing to compare with
 }
 
+/** One number a day, each list as long as its window. `before` is empty when there is nothing to compare with. */
+export interface Daily {
+  now: number[];
+  before: number[];
+}
+
 export interface ReportRow {
   name: string;
   title?: string; // of a page, from the crawl
@@ -34,7 +40,8 @@ export interface ReportData {
   window: Window;
   previous: Window;
   search: { clicks: Pair; impressions: Pair; position: { now: number | null; before: number | null }; clicksLastYear: number | null } | null;
-  daily: { now: number[]; before: number[] }; // clicks per day, both the length of their window
+  daily: Daily; // clicks per day
+  dailyShown: Daily; // times shown per day, drawn when there are hardly any clicks
   queries: ReportRow[];
   pages: ReportRow[];
   /** Clicks by whether the search named the business. Searches Google hides are in neither. */
@@ -79,13 +86,16 @@ export function reportWindows(opts: { days?: number; month?: string }, latest = 
   return { window, previous: { startDate: `${before}-01`, endDate: whole || sameDays > end ? end : sameDays } };
 }
 
+/** Under this many clicks the report draws how often the site was shown instead. */
+export const SMALL_CLICKS = 10;
+
 const num = (rows: AnalyticsRow[] | undefined, field: "clicks" | "impressions") => rows?.[0]?.[field] ?? 0;
 
-/** The most clicked rows of this period, each with its own numbers from the period before. */
-function topRows(now: AnalyticsRow[], before: AnalyticsRow[], comparable: boolean, limit: number): ReportRow[] {
+/** The most clicked (or most shown) rows of this period, each with its own numbers from the period before. */
+function topRows(now: AnalyticsRow[], before: AnalyticsRow[], comparable: boolean, limit: number, by: "clicks" | "impressions"): ReportRow[] {
   const was = new Map(before.map((r) => [r.keys?.[0], r]));
   return [...now]
-    .sort((a, b) => (b.clicks ?? 0) - (a.clicks ?? 0) || (b.impressions ?? 0) - (a.impressions ?? 0))
+    .sort((a, b) => (b[by] ?? 0) - (a[by] ?? 0) || (b.impressions ?? 0) - (a.impressions ?? 0))
     .slice(0, limit)
     .map((r) => {
       const p = was.get(r.keys?.[0]);
@@ -94,8 +104,8 @@ function topRows(now: AnalyticsRow[], before: AnalyticsRow[], comparable: boolea
     });
 }
 
-const perDay = (rows: AnalyticsRow[], w: Window): number[] => {
-  const byDay = new Map(rows.map((r) => [r.keys?.[0], r.clicks ?? 0]));
+const perDay = (rows: AnalyticsRow[], w: Window, field: "clicks" | "impressions"): number[] => {
+  const byDay = new Map(rows.map((r) => [r.keys?.[0], r[field] ?? 0]));
   return Array.from({ length: daysIn(w) }, (_, i) => byDay.get(shift(w.startDate, i)) ?? 0);
 };
 
@@ -184,6 +194,11 @@ export async function collectReport(
   const { terms, guessed } = brandTerms(siteUrl, profile);
   const clicksWhere = (rows: AnalyticsRow[], brand: boolean) =>
     rows.filter((r) => isBrand(r.keys?.[0] ?? "", terms) === brand).reduce((n, r) => n + (r.clicks ?? 0), 0);
+  const by = s && num(s[0].rows, "clicks") < SMALL_CLICKS ? "impressions" : "clicks";
+  const daily = (field: "clicks" | "impressions"): Daily => ({
+    now: s ? perDay(s[2], window, field) : [],
+    before: s && comparable ? perDay(s[3], previous, field) : [],
+  });
   return {
     siteUrl,
     window,
@@ -194,9 +209,10 @@ export async function collectReport(
       position: { now: s[0].rows?.[0]?.position ?? null, before: s[1].rows?.[0]?.position ?? null },
       clicksLastYear: s[8]?.rows?.[0] ? num(s[8].rows, "clicks") : null,
     },
-    daily: s ? { now: perDay(s[2], window), before: comparable ? perDay(s[3], previous) : [] } : { now: [], before: [] },
-    queries: s ? topRows(s[4], s[5], comparable, 8) : [],
-    pages: s ? topRows(s[6], s[7], comparable, 6).map((r) => ({ ...r, title: titles[r.name]?.title ?? undefined })) : [],
+    daily: daily("clicks"),
+    dailyShown: daily("impressions"),
+    queries: s ? topRows(s[4], s[5], comparable, 8, by) : [],
+    pages: s ? topRows(s[6], s[7], comparable, 6, by).map((r) => ({ ...r, title: titles[r.name]?.title ?? undefined })) : [],
     brand: s && terms.length
       ? {
           terms,

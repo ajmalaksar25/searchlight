@@ -14,7 +14,7 @@ const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
-fs.cpSync("dist", path.join(stage, "dist"), { recursive: true });
+for (const d of ["dist", "licenses"]) fs.cpSync(d, path.join(stage, d), { recursive: true });
 for (const f of ["package.json", "package-lock.json", "LICENSE"]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(stage, f));
 fs.copyFileSync("assets/icon.png", path.join(stage, "icon.png"));
 execSync("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", { cwd: stage, stdio: "inherit" });

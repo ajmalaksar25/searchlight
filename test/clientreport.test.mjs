@@ -7,6 +7,7 @@ import fake from "../test-support/fake-google.cjs";
 const { writeSiteJson } = await import("../dist/cache.js");
 const { reportWindows, collectReport } = await import("../dist/clientreport.js");
 const { renderReport, autoSummary, periodText } = await import("../dist/reporthtml.js");
+const { palette, contrast, unitFor, field, tally } = await import("../dist/reportdraw.js");
 const { saveProfile, loadProfile, isBrand, brandTerms, loadWork } = await import("../dist/clients.js");
 const { register } = await import("../dist/tools/report.js");
 fake.signIn();
@@ -89,7 +90,7 @@ test("the report joins searches, business results, work and AI, and escapes what
     siteUrl: SITE, client: "Harbour Street Bakery & Co", preparedBy: "Sam <script>", accent: "#1a5fb4", gaPropertyId: "123",
     brandTerms: ["harbour street"], goals: [{ event: "order_form", label: "Cake orders" }],
   });
-  await call("work_log", { siteUrl: SITE, add: [{ date: "2026-11-05", what: "New birthday cake page" }, { date: "2026-08-01", what: "Too old for this report" }] });
+  await call("work_log", { siteUrl: SITE, add: [{ date: "2026-11-05", what: "New birthday cake page", url: page("birthday-cakes") }, { date: "2026-08-01", what: "Too old for this report" }] });
   writeSiteJson(SITE, "crawl-state.json", { done: true, frontier: [], lastRunAt: "x" });
   writeSiteJson(SITE, "crawl.json", Object.fromEntries(["", "birthday-cakes"].map((p) => [page(p), {
     url: page(p), finalUrl: page(p), status: 200, contentType: "text/html", title: p ? "Birthday cakes" : null, canonical: page(p), indexable: true,
@@ -98,24 +99,30 @@ test("the report joins searches, business results, work and AI, and escapes what
 
   const preview = await call("client_report", { siteUrl: SITE, month: "2026-11", preview: true });
   assert.equal(preview.file, undefined);
-  assert.match(preview.suggestedSummary, /6,120 times, which led to 214 clicks, up from 163/);
+  assert.match(preview.suggestedSummary, /6,120 times, which led to 214 visits, up from 163/);
+  assert.equal(preview.headline, "11 cake orders came from search in November, up from 6.");
   assert.deepEqual(preview.goals, [{ label: "Cake orders", all: { now: 15, before: 10 }, fromSearch: { now: 11, before: 6 } }]);
   assert.deepEqual(preview.brand.named, { now: 61, before: 58 });
   assert.deepEqual(preview.visits.fromAssistants, { now: 9, before: 3 });
   assert.equal(preview.search.clicksLastYear, 97);
-  assert.equal(preview.daily, undefined, "the daily series is for the chart, not for the conversation");
+  assert.equal(preview.daily ?? preview.dailyShown, undefined, "the daily series is for the drawing, not for the conversation");
 
   const made = await call("client_report", {
     siteUrl: SITE, month: "2026-11", workDone: ["Shorter page titles"],
-    nextSteps: [{ what: "Send photos of the new cakes", who: "Harbour Street Bakery" }],
+    nextSteps: [{ what: "Send photos of the new cakes", who: "Harbour Street Bakery" }, { what: "Link the new page", who: "Sam" }],
   });
   assert.equal(path.dirname(made.file), path.join(fake.home, "reports"));
   const html = fs.readFileSync(made.file, "utf8");
   if (process.env.KEEP_REPORT) fs.copyFileSync(made.file, process.env.KEEP_REPORT);
-  for (const text of ["Harbour Street Bakery &#38; Co", "Cake orders", "New birthday cake page", "Shorter page titles", "Send photos", "Birthday cakes <span", "<td>Home page</td>", "birthday cake &#60;order&#62;", "#1a5fb4", "a year earlier: 97 clicks"]) {
+  for (const text of ["Harbour Street Bakery &#38; Co", "Cake orders", "New birthday cake page", "Shorter page titles", "Send photos", "<b>Birthday cakes</b> <i class=\"no\">1</i>", "<b>Home page</b>", "birthday cake &#60;order&#62;", "#1a5fb4", "a year earlier had 97", "11 cake orders came from search in November, up from 6.", "What Sam does next"]) {
     assert.ok(html.includes(text), text);
   }
+  assert.ok(html.indexOf("What we need from you") < html.indexOf("What we did"), "the client's own task is on the first page");
+  // One dot for each visit: 61 by name and 58 before, so 58 pale and 3 full.
+  const [, named] = html.match(/searched for your name[\s\S]*?(<svg[\s\S]*?<\/svg>)/);
+  assert.deepEqual([...named.matchAll(/class="(was|now)"[^>]*d="([^"]*)"/g)].map(([, c, d]) => [c, d.split("M").length - 1]), [["was", 58], ["now", 3]]);
   assert.ok(!html.includes("<script"));
+  assert.ok(!/(?:src|href)=|url\((?!data:)/.test(html), "nothing is loaded from outside");
   assert.ok(!html.includes("Too old"));
   assert.ok(!/undefined|NaN|null/.test(html));
 });
@@ -134,7 +141,7 @@ test("what was not measured is said, and never shown as zero", async () => {
   const html = renderReport(data, {});
   assert.match(html, /search numbers were not available/);
   assert.match(html, /were not checked for this report/);
-  assert.ok(!html.includes('class="stat-value"'));
+  assert.ok(!/class="(big|field|tally)"/.test(html));
   assert.match(autoSummary(data, "Empty"), /not available/);
 });
 
@@ -145,7 +152,8 @@ test("a new site has nothing to compare with instead of endless growth", async (
   assert.deepEqual(data.search.clicks, { now: 3, before: null });
   const html = renderReport(data, {});
   assert.ok(!/Up 3/.test(html));
-  assert.match(html, /too few clicks to draw/);
+  assert.match(html, /Google showed new\.test 40 times in these 7 days\./);
+  assert.match(html, /still too small to show a trend/);
 });
 
 test("work is logged once, removed exactly, and stays with its own site", async () => {
@@ -162,4 +170,24 @@ test("work is logged once, removed exactly, and stays with its own site", async 
   assert.equal(loadProfile("https://c.test/shop/").client, undefined);
   saveProfile(a, { client: "A", notes: "x" });
   assert.deepEqual(saveProfile(a, { client: "" }), { notes: "x" });
+});
+
+test("the client's colour is kept, and words and dots stay readable on it", () => {
+  for (const accent of ["#0d4f8b", "#ffd23f", "#7ec8b2", "#ff5a36", "#000000", "#ffffff", "#8a8a8a"]) {
+    const c = palette(accent);
+    assert.ok(contrast(c.on, c.ground) >= 5.2, `words on ${accent}`);
+    assert.ok(contrast(c.soft, c.ground) >= 4.5, `quiet words on ${accent}`);
+    assert.ok(contrast(c.mark, "#ffffff") >= 4.5, `dots on white for ${accent}`);
+  }
+  assert.equal(palette("#0d4f8b").ground, "#0d4f8b");
+  assert.equal(palette("#ffd23f").ground, "#ffd23f");
+});
+
+test("dots stand for a round number when there are many visits", () => {
+  assert.equal(unitFor(13, 15), 1);
+  assert.equal(unitFor(48_000, 150), 500);
+  // 700 visits at 200 a dot: three dots and a smaller one.
+  const svg = field([700, 0], { unit: 200, rows: 4, columns: 2, wide: 1, cls: "now", label: "x" });
+  assert.equal(svg.match(/h\.01/g).length, 5, "three, a part, and a speck for the empty day");
+  assert.equal(tally(3, 5, 1, 10).match(/<circle/g).length, 2, "two that are gone");
 });
