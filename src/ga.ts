@@ -54,9 +54,13 @@ export async function listProperties(): Promise<GaProperty[]> {
       });
     }
   }
-  for (const p of out) {
+  // Each takes about a second, and an agency can have a hundred: one by one would outlast the 60 seconds a client waits.
+  const queue = [...out];
+  const next = async (): Promise<void> => {
+    const p = queue.shift();
+    if (!p) return;
     try {
-      const streams = await admin.properties.dataStreams.list({ parent: `properties/${p.propertyId}` });
+      const streams = await admin.properties.dataStreams.list({ parent: `properties/${p.propertyId}` }, { retry: true });
       for (const s of streams.data.dataStreams ?? []) {
         const uri = s.webStreamData?.defaultUri;
         if (uri) p.urls.push(uri);
@@ -64,7 +68,9 @@ export async function listProperties(): Promise<GaProperty[]> {
     } catch {
       /* stream listing optional */
     }
-  }
+    return next();
+  };
+  await Promise.all(Array.from({ length: 10 }, next));
   return out;
 }
 

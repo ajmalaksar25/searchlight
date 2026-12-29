@@ -333,3 +333,18 @@ test("the overview has nothing to say about a site that is new", async () => {
   assert.equal(row.look, "nothing earlier to compare with");
   assert.equal(row.clicks.before, null);
 });
+
+test("an agency's many Analytics properties are looked up together", async () => {
+  const { listProperties } = await import("../dist/ga.js");
+  let open = 0, most = 0;
+  fake.state.api = async (url) => {
+    if (url.includes("accountSummaries")) return { accountSummaries: [{ propertySummaries: Array.from({ length: 45 }, (_, i) => ({ property: `properties/${i + 1}` })) }] };
+    most = Math.max(most, ++open);
+    await new Promise((r) => setTimeout(r, 5));
+    open--;
+    return { dataStreams: [{ webStreamData: { defaultUri: `https://p${url.match(/properties\/(\d+)/)[1]}.test` } }] };
+  };
+  const all = await listProperties();
+  assert.ok(all.every((p) => p.urls[0] === `https://p${p.propertyId}.test`));
+  assert.equal(most, 10);
+});
