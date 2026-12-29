@@ -26,7 +26,8 @@ then ask whether to fix. `setup` / `fix` change real things and always confirm f
 1. The `searchlight` MCP server must be connected. Call `auth_status` / `setup_status`.
    - Not signed in, and the command is `audit` → don't stop. Run the parts that need no sign-in first (`crawl_site`, `site_audit`, `audit_page`, `keyword_ideas`) and show the result. Then offer the sign-in for what Google knows.
    - No Google sign-in client yet (`needs_oauth_client`) → `auth_status` has the steps. Walk them through one at a time, then call `auth_login` with `clientFile` set to the JSON file they downloaded.
-   - Client present, not signed in → use the `auth_login` tool, or tell them to run `searchlight login --setup`.
+   - Not signed in (`needs_login`) → use the `auth_login` tool: the user picks their Google account and clicks Allow.
+   - Searchlight's own sign-in covers Search Console only. When `auth_status` returns `analytics`, visits and setup mode need the user's own client: offer those steps when they ask for something that needs it, not before.
    - **For the full hands-off run, the server must be in setup mode** (`setupMode: true`, started with `--setup`) and the token must include the setup scopes (re-login with `--setup`). `--setup` is self-sufficient: it turns on provisioning (GA4/GTM/verification) **and** Search Console writes (sitemap submit) and reports `writeEnabled: true`. If `setupMode` is false or scopes are missing, say so up front and give the exact one-time command before proposing any write/provision step — don't discover it mid-run. (For `audit`, read-only auth is enough; you don't need setup mode.)
 2. If the user's **site code is open in this workspace**, you can apply fixes. If not (hosted CMS), you give exact instructions instead of editing.
 

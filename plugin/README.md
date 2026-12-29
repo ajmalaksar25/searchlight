@@ -14,8 +14,8 @@ to a client. If you have the site's code open, it can also fix what it finds and
 
 ## What it needs
 
-[Node.js](https://nodejs.org) 20.18.1 or later. To read your Google numbers, ask Claude to "connect my Google data". You
-make your own free Google sign-in, which takes 5 to 10 minutes, once.
+[Node.js](https://nodejs.org) 20.18.1 or later. To read your Search Console numbers, ask Claude to "connect my Google data"
+and click Allow. Google Analytics needs your own free Google sign-in client, which takes about 5 minutes, once.
 [The guide](https://searchlight.ajmalaksar.com/connect-search-console-to-claude) has every step.
 
 ## What it can change

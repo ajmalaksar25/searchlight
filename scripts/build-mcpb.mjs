@@ -15,7 +15,7 @@ const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
 fs.rmSync(stage, { recursive: true, force: true });
 fs.mkdirSync(stage, { recursive: true });
 for (const d of ["dist", "licenses"]) fs.cpSync(d, path.join(stage, d), { recursive: true });
-for (const f of ["package.json", "package-lock.json", "LICENSE"]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(stage, f));
+for (const f of ["package.json", "package-lock.json", "LICENSE", "bundled-client.json"]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(stage, f));
 fs.copyFileSync("assets/icon.png", path.join(stage, "icon.png"));
 execSync("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", { cwd: stage, stdio: "inherit" });
 
@@ -40,7 +40,7 @@ const manifest = {
   description: "Check how your website does in Google and AI answers, and get told what to fix, in plain English.",
   long_description:
     "Searchlight reads your own Search Console and Analytics, checks every page of your site, and explains what matters and how to fix it on WordPress, Shopify, Wix and others. It also makes a monthly report you can send to a client.\n\n" +
-    "Checking a site needs no account. For your Google numbers you connect your own Google sign-in once; ask Claude to \"connect my Google data\" and it takes you through it. Your data stays on this computer, apart from what Claude reads to answer you.",
+    "Checking a site needs no account. For your Search Console numbers, ask Claude to \"connect my Google data\" and click Allow. Analytics needs your own free Google sign-in for now, and Claude takes you through it. Your data stays on this computer, apart from what Claude reads to answer you.",
   author: { name: pkg.author, url: pkg.homepage },
   repository: { type: "git", url: "https://github.com/ajmalaksar25/searchlight.git" },
   homepage: pkg.homepage,
@@ -71,7 +71,7 @@ const manifest = {
     google_client: {
       type: "file",
       title: "Google sign-in file (optional)",
-      description: "The JSON file from your own Google Cloud project. Leave it empty to start; Claude can take you through it.",
+      description: "Only for Analytics: the JSON file from your own Google Cloud project. Search Console works without it.",
       required: false,
     },
     pagespeed_key: {

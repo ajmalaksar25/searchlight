@@ -84,6 +84,6 @@ Audit it, and if I am signed in, look at which searches it appears for. Give me 
   );
 
   add("connect_google", "Connect my Google data", "Step by step: Search Console and Analytics.", {}, () =>
-    `Help me connect Google Search Console and Analytics to Searchlight. Check what is already set up, then take me through it one step at a time and wait for me after each. Assume I have never used Google Cloud. Tell me what Searchlight will be able to read, and that the data stays on this computer apart from what I share in this chat.`
+    `Help me connect Google Search Console and Analytics to Searchlight. Check what is already set up, then take me through it one step at a time and wait for me after each. Start with the sign-in; only go into Google Cloud if auth_status says it is needed, and assume I have never used it. Tell me what Searchlight will be able to read, and that the data stays on this computer apart from what I share in this chat.`
   );
 }

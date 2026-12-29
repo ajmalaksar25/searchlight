@@ -2,6 +2,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -28,7 +29,7 @@ async function beginLogin() {
       const line = lines.find((l) => l.startsWith("https://accounts.google.com"));
       if (line) {
         const url = new URL(line.trim());
-        return { done, state: url.searchParams.get("state"), callback: url.searchParams.get("redirect_uri") };
+        return { done, url, state: url.searchParams.get("state"), callback: url.searchParams.get("redirect_uri") };
       }
       await new Promise((r) => setTimeout(r, 5));
     }
@@ -45,12 +46,15 @@ const refused = (url) =>
 
 test("sign-in ignores a callback it did not start", { timeout: 10000 }, async () => {
   const codes = [];
-  google.auth.OAuth2.prototype.getToken = async (code) => (codes.push(code), { tokens: { access_token: "a", refresh_token: "r", scope: "s1" } });
-  const { done, state, callback } = await beginLogin();
+  google.auth.OAuth2.prototype.getToken = async ({ code, codeVerifier }) => (codes.push([code, codeVerifier]), { tokens: { access_token: "a", refresh_token: "r", scope: "s1" } });
+  const { done, url, state, callback } = await beginLogin();
   assert.equal((await fetch(`${callback}?code=someone-elses`)).status, 404);
   await fetch(`${callback}?code=mine&state=${state}`);
   const result = await done;
-  assert.deepEqual(codes, ["mine"]);
+  assert.equal(codes.length, 1);
+  const [code, verifier] = codes[0];
+  assert.equal(code, "mine");
+  assert.equal(createHash("sha256").update(verifier).digest("base64url"), url.searchParams.get("code_challenge"), "PKCE");
   assert.equal(result.scope, "s1", "reports what Google granted, not what was asked for");
 });
 
@@ -92,6 +96,39 @@ test("a client file chosen in Claude Desktop is kept after the first sign-in", {
     process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = id;
     delete process.env.SEARCHLIGHT_OAUTH_CREDENTIALS;
     fs.rmSync(`${fake.home}/client.json`, { force: true });
+  }
+});
+
+test("Searchlight's shared client asks for Search Console only, and its token is not used with another client", { timeout: 10000 }, async () => {
+  const { SEARCHLIGHT_OAUTH_CLIENT_ID: id } = process.env;
+  const names = () => auth.scopes().map((s) => s.split("/auth/")[1]);
+  assert.deepEqual(names(), ["webmasters.readonly", "analytics.readonly"], "the user's own client also reads Analytics");
+  delete process.env.SEARCHLIGHT_OAUTH_CLIENT_ID;
+  process.env.SEARCHLIGHT_BUNDLED_CLIENT_ID = "shared";
+  process.env.SEARCHLIGHT_BUNDLED_CLIENT_SECRET = "s";
+  try {
+    assert.deepEqual(names(), ["webmasters.readonly"]);
+    process.env.SEARCHLIGHT_ENABLE_SETUP = "1";
+    assert.deepEqual(names(), ["webmasters"]);
+    delete process.env.SEARCHLIGHT_ENABLE_SETUP;
+
+    fake.signIn(); // made before 0.3, so with the user's own client
+    assert.equal(auth.hasToken(), false);
+    google.auth.OAuth2.prototype.getToken = async () => ({ tokens: { access_token: "a", refresh_token: "r", scope: "s1" } });
+    const { done, state, callback } = await beginLogin();
+    await fetch(`${callback}?code=mine&state=${state}`);
+    assert.match((await done).note, /Analytics/);
+    assert.equal(auth.hasToken(), true);
+
+    process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = id; // the user's own client wins, and needs its own sign-in
+    assert.equal(auth.usesSharedClient(), false);
+    assert.equal(auth.hasToken(), false);
+    await assert.rejects(auth.getAuthClient(), /Not signed in/);
+  } finally {
+    process.env.SEARCHLIGHT_OAUTH_CLIENT_ID = id;
+    delete process.env.SEARCHLIGHT_ENABLE_SETUP;
+    delete process.env.SEARCHLIGHT_BUNDLED_CLIENT_ID;
+    delete process.env.SEARCHLIGHT_BUNDLED_CLIENT_SECRET;
   }
 });
 

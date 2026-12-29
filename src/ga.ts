@@ -1,6 +1,6 @@
 import type { analyticsadmin_v1beta } from "@googleapis/analyticsadmin";
 import type { analyticsdata_v1beta } from "@googleapis/analyticsdata";
-import { getAuthClient } from "./auth.js";
+import { getAuthClient, usesSharedClient, OWN_CLIENT_FOR_ANALYTICS } from "./auth.js";
 
 /**
  * Google Analytics 4 access — the analytics half of "one login, full analytics".
@@ -24,6 +24,7 @@ export async function gaAdmin(): Promise<analyticsadmin_v1beta.Analyticsadmin> {
 export function gaErrorMessage(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   if (/PERMISSION_DENIED|insufficient|forbidden|403|invalid_scope|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(msg)) {
+    if (usesSharedClient()) return OWN_CLIENT_FOR_ANALYTICS;
     return (
       "Analytics access isn't granted yet. Enable the 'analytics.readonly' scope on your Google OAuth " +
       "consent screen, then run `searchlight login` again (or the auth_login tool)."

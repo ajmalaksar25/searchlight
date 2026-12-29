@@ -15,6 +15,7 @@ import { pagespeedApiKey } from "./keys.js";
 type OAuth2 = typeof auth.OAuth2;
 export type OAuth2Client = InstanceType<OAuth2>;
 export type Credentials = Parameters<OAuth2Client["setCredentials"]>[0];
+type AuthUrlOptions = NonNullable<Parameters<OAuth2Client["generateAuthUrl"]>[0]>;
 
 const READONLY_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
 const WRITE_SCOPE = "https://www.googleapis.com/auth/webmasters";
@@ -50,13 +51,29 @@ const SETUP_SCOPES = [
 export function scopes(): string[] {
   // writeEnabled() already accounts for setup mode (sites.add, sitemap submit).
   const s = [writeEnabled() ? WRITE_SCOPE : READONLY_SCOPE];
+  // Google has reviewed Searchlight's own client for Search Console only. Asking it for more shows every user an
+  // "unverified app" warning, so Analytics and setup mode need the user's own client.
+  if (usesSharedClient()) return s;
   if (analyticsEnabled()) s.push(ANALYTICS_SCOPE);
   if (setupEnabled()) s.push(...SETUP_SCOPES);
   return s;
 }
 
+/** The stored token, or null when there is none or it belongs to another client: Google refuses to renew that one. */
+function readToken(): string | null {
+  try {
+    const raw = fs.readFileSync(TOKEN_PATH, "utf8");
+    const madeWith = (JSON.parse(raw) as StoredToken).client_id;
+    const { clientId, shared } = loadClientCredentials();
+    // Tokens from before 0.3 don't say which client they are from. It was never the shared one.
+    return (madeWith ? madeWith === clientId : !shared) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 export function hasToken(): boolean {
-  return fs.existsSync(TOKEN_PATH);
+  return readToken() !== null;
 }
 
 /** Scopes actually granted in the stored token (its space-separated `scope` field). */
@@ -76,7 +93,11 @@ export function pageSpeedKeySet(): boolean {
 interface ClientCreds {
   clientId: string;
   clientSecret: string;
+  /** Searchlight's own client, the same for everyone. Google does not treat a desktop app's client secret as a secret. */
+  shared?: boolean;
 }
+
+type StoredToken = Credentials & { client_id?: string };
 
 /** Read a client file as Google Cloud lets you download it, or null when it is missing or something else. */
 function readClientFile(file: string | URL): ClientCreds | null {
@@ -105,12 +126,13 @@ export function saveClientFile(file: string): void {
 }
 
 /**
- * Resolve the OAuth client credentials (Tier 0 bring-your-own, Tier 1 bundled).
+ * Resolve the OAuth client credentials (Tier 0 bring-your-own, Tier 1 shared).
  * Precedence (see SPEC §5.5/§5.6):
  *   1. SEARCHLIGHT_OAUTH_CLIENT_ID + SEARCHLIGHT_OAUTH_CLIENT_SECRET
  *   2. SEARCHLIGHT_OAUTH_CREDENTIALS = path to client_secret.json (installed|web block)
  *   3. the client saved by `searchlight login <client_secret.json>`
- *   4. bundled Tier-1 client: SEARCHLIGHT_BUNDLED_CLIENT_ID/SECRET, then bundled-client.json
+ *   4. Searchlight's shared client: SEARCHLIGHT_BUNDLED_CLIENT_ID/SECRET, then bundled-client.json, which the
+ *      release workflow adds to the npm package and to searchlight.mcpb
  */
 function loadClientCredentials(): ClientCreds {
   const id = env("OAUTH_CLIENT_ID");
@@ -123,10 +145,10 @@ function loadClientCredentials(): ClientCreds {
 
   const bundledId = env("BUNDLED_CLIENT_ID");
   const bundledSecret = env("BUNDLED_CLIENT_SECRET");
-  if (bundledId && bundledSecret) return { clientId: bundledId, clientSecret: bundledSecret };
+  if (bundledId && bundledSecret) return { clientId: bundledId, clientSecret: bundledSecret, shared: true };
 
   const bundledFile = readClientFile(new URL("../bundled-client.json", import.meta.url)); // package root
-  if (bundledFile) return bundledFile;
+  if (bundledFile) return { ...bundledFile, shared: true };
 
   throw new Error(
     "Signing in needs your own Google sign-in client, once (about 5 minutes, free).\n" + CLIENT_STEPS + "\n" + NO_SIGN_IN
@@ -143,6 +165,15 @@ export function clientAvailable(): boolean {
   }
 }
 
+/** True when signing in goes through Searchlight's own client instead of one the user made. */
+export function usesSharedClient(): boolean {
+  try {
+    return loadClientCredentials().shared === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Google's client, loaded on first use: every agent session keeps a copy of this server, and most never call Google. */
 const loadOAuth2 = async (): Promise<OAuth2> => (await import("@googleapis/searchconsole")).auth.OAuth2;
 
@@ -151,8 +182,8 @@ function newOAuthClient(OAuth2: OAuth2, redirectUri?: string): OAuth2Client {
   return new OAuth2(clientId, clientSecret, redirectUri);
 }
 
-function saveToken(tokens: Credentials): void {
-  let existing: Credentials = {};
+function saveToken(tokens: StoredToken): void {
+  let existing: StoredToken = {};
   if (fs.existsSync(TOKEN_PATH)) {
     try {
       existing = JSON.parse(fs.readFileSync(TOKEN_PATH, "utf8"));
@@ -171,13 +202,13 @@ let cached: { token: string; client: OAuth2Client } | null = null;
  * Reused until token.json changes, so a new sign-in (here or in another copy) takes effect at once.
  */
 export async function getAuthClient(): Promise<OAuth2Client> {
-  if (!hasToken()) {
+  const token = readToken();
+  if (token === null) {
     throw new Error(
       `Not signed in to Google. Run \`searchlight login\`, or ask me to log you in (the auth_login tool). ${NO_SIGN_IN}`
     );
   }
   const OAuth2 = await loadOAuth2();
-  const token = fs.readFileSync(TOKEN_PATH, "utf8");
   if (cached?.token === token) return cached.client;
   const client = newOAuthClient(OAuth2);
   client.setCredentials(JSON.parse(token) as Credentials);
@@ -192,6 +223,7 @@ export interface LoginResult {
   scope: string;
   refreshToken: boolean;
   warning?: string;
+  note?: string;
 }
 
 export interface PendingLogin {
@@ -226,12 +258,16 @@ async function beginLogin(): Promise<PendingLogin> {
   const redirectUri = `http://127.0.0.1:${port}/callback`;
   const client = newOAuthClient(OAuth2, redirectUri);
   const state = randomUUID(); // only our own sign-in may complete this callback
+  // PKCE: a code caught on its way back is worthless without this sign-in's verifier, which never leaves this process.
+  const { codeVerifier, codeChallenge } = await client.generateCodeVerifierAsync();
 
   const authUrl = client.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
     scope: scopes(),
     state,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256" as AuthUrlOptions["code_challenge_method"],
   });
 
   const codePromise = new Promise<string>((resolve, reject) => {
@@ -255,7 +291,7 @@ async function beginLogin(): Promise<PendingLogin> {
     });
   });
 
-  const done = codePromise.then((code) => finishLogin(client, code)).finally(() => {
+  const done = codePromise.then((code) => finishLogin(client, code, codeVerifier)).finally(() => {
     pending = null;
     server.close();
     server.closeAllConnections();
@@ -273,9 +309,9 @@ async function beginLogin(): Promise<PendingLogin> {
   return { authUrl, browserOpened, done, server };
 }
 
-async function finishLogin(client: OAuth2Client, code: string): Promise<LoginResult> {
-  const { tokens } = await client.getToken(code);
-  saveToken(tokens);
+async function finishLogin(client: OAuth2Client, code: string, codeVerifier: string): Promise<LoginResult> {
+  const { tokens } = await client.getToken({ code, codeVerifier });
+  saveToken({ ...tokens, client_id: client._clientId });
   // The sign-in works, so keep its client: the file named in Claude Desktop's settings may be deleted or moved.
   const file = env("OAUTH_CREDENTIALS");
   if (file && readClientFile(file) && !(env("OAUTH_CLIENT_ID") && env("OAUTH_CLIENT_SECRET"))) saveClientFile(file);
@@ -285,6 +321,7 @@ async function finishLogin(client: OAuth2Client, code: string): Promise<LoginRes
     : "Google did not return a refresh token. Remove this app's access at " +
       "https://myaccount.google.com/permissions and log in again.";
   if (warning) console.error("\nWarning: " + warning);
+  const note = usesSharedClient() && (analyticsEnabled() || setupEnabled()) ? OWN_CLIENT_FOR_ANALYTICS : undefined;
   const granted = tokens.scope?.split(/\s+/) ?? scopes(); // the user may untick some on the consent screen
   console.error(`\n✓ Authenticated. Token stored at ${TOKEN_PATH}`);
   console.error(`  Scopes granted (${granted.length}): ${granted.map((s) => s.split("/auth/")[1] ?? s).join(", ")}`);
@@ -295,6 +332,7 @@ async function finishLogin(client: OAuth2Client, code: string): Promise<LoginRes
     scope: granted.join(" "),
     refreshToken: Boolean(tokens.refresh_token),
     warning,
+    note,
   };
 }
 
@@ -316,6 +354,11 @@ export const CLIENT_STEPS = [
   "   https://console.cloud.google.com/flows/enableapi?apiid=searchconsole.googleapis.com,analyticsdata.googleapis.com,analyticsadmin.googleapis.com,siteverification.googleapis.com",
   "4. Run `searchlight login <path to that file>`, or give me the path (the auth_login tool). It is remembered.",
 ].join("\n");
+
+/** Why a user with Search Console connected sees no Analytics. */
+export const OWN_CLIENT_FOR_ANALYTICS =
+  "This sign-in covers Search Console. Analytics, and setup mode, need your own Google sign-in client for now, once " +
+  "(about 5 minutes, free):\n" + CLIENT_STEPS;
 
 export const NO_SIGN_IN =
   "Without signing in you can already use crawl_site, site_audit, export_report, audit_page, keyword_ideas and google_updates.";

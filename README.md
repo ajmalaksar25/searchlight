@@ -118,8 +118,20 @@ These also appear as ready-made prompts in apps that show them.
 
 ## Connect your Google data
 
-Once, about 5 minutes. In a chat, ask *"Help me connect my Google data"* and it takes you through these steps. This adds what only Google knows: your queries, what is indexed, how often AI answers show you, and visits.
-You use your own free Google sign-in client, so your data goes from Google straight to your computer.
+This adds what only Google knows: your queries, what is indexed, and how often AI answers show you.
+
+In a chat, ask *"Connect my Google data"*. Your browser opens, you choose the Google account that has your Search Console
+and click **Allow**. From a terminal, it is:
+
+```bash
+npx -y @ajmalaksar/searchlight login
+```
+
+Searchlight asks to **read** Search Console, nothing else. Your data goes from Google straight to your computer.
+
+### Visits from Google Analytics, and setup mode
+
+These still need your own free Google sign-in client, once, about 5 minutes. Claude takes you through it.
 
 1. In a **new** Google Cloud project, open
    [Personal mode](https://console.cloud.google.com/auth/overview/personal) with the Google account that has your Search
@@ -257,7 +269,7 @@ Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/se
 
 ```
 searchlight audit <site>     Check a live site now, without signing in
-searchlight login [file]     Sign in with Google; the first time, pass the client_secret JSON file
+searchlight login [file]     Sign in with Google; for Analytics, pass your own client_secret JSON file once
 searchlight logout           Remove the stored token
 searchlight status           Authentication + onboarding status
 searchlight setup            Guided first-run

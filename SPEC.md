@@ -129,7 +129,7 @@ Install Google/MCP libs with `@latest` so version ranges are written correctly.
 
 Two ways to get an OAuth client, chosen for lowest friction (full detail in §5.6):
 
-- **Tier 1 — hosted, verified client (default once verified):** a maintainer-owned Desktop OAuth client embedded in the package. The user sets **no env vars** and just signs in — no Google Cloud project. Feasible because `webmasters.readonly` is a *sensitive* (not *restricted*) scope, so verification needs consent-screen review + a demo video, **not** the security assessment Gmail/Drive require.
+- **Tier 1 — shared, verified client (default):** a maintainer-owned Desktop OAuth client embedded in the package. The user sets **no env vars** and just signs in — no Google Cloud project. Shipped in 0.3.0 for Search Console: `webmasters.readonly` and `webmasters` are *non-sensitive*, so only the brand check was needed. `analytics.readonly` is *sensitive* and needs a review with a demo video; until then Analytics and setup mode use Tier 0.
 - **Tier 0 — bring-your-own (fallback / power users / pre-verification):** the user creates their own Google Cloud OAuth client; the server uses it. Needed until Tier 1 is verified, or for users who want their own quota isolation.
 
 Tier 0 one-time setup (document with screenshots / a short recording):

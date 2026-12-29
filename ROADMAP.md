@@ -33,9 +33,9 @@ check the live result. Every item below has to make that loop easier to start, m
 
 ## Next, in this order
 
-1. **Sign in with one click.** The largest remaining hurdle is making a Google Cloud client. A shared client that Google
-   has verified removes it. Needs the owner: brand and scope verification for `searchlight.ajmalaksar.com`, with a privacy
-   policy (exists) and a demo video. Done when a stranger goes from install to their own Search Console data in 2 minutes.
+1. **Analytics in the same click.** Signing in to Search Console no longer needs a Google Cloud project. Analytics does,
+   until Google has reviewed that permission for the shared client (a demo video and a written reason). Done when a
+   stranger goes from install to a report with visits in it without opening Google Cloud.
 2. **Watch, not just check.** `searchlight watch` for a scheduled run: compare with last week and report only what
    matters (pages dropped from the index, new errors, a fall that no Google update explains). Silent when all is well.
    Done when a planted noindex is reported on the next run, and a normal week reports nothing.
