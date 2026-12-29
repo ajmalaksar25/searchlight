@@ -259,10 +259,11 @@ test("query_search_analytics passes the AI scope on, and hourly data when groupi
 test("a Google update during the compared days is named, and google_updates measures it", async () => {
   const day = (n) => daysAgo(n);
   // The first call of a run is remembered for hours, so this is the only test with a feed.
-  globalThis.fetch = async () => Response.json([{
-    service_name: "Ranking", external_desc: "Test core update", end: `${day(20)}T09:00:00+00:00`, uri: "incidents/x",
-    updates: [{ when: `${day(30)}T09:00:00+00:00`, text: "Released the Test core update, which applies globally." }],
-  }]);
+  const update = (name, released, ended) => ({
+    service_name: "Ranking", external_desc: name, end: `${day(ended)}T09:00:00+00:00`, uri: "incidents/x",
+    updates: [{ when: `${day(released)}T09:00:00+00:00`, text: `Released the ${name}, which applies globally.` }],
+  });
+  globalThis.fetch = async () => Response.json([update("Test core update", 30, 20), update("Earlier update", 60, 40)]);
   fake.state.api = (_url, body) =>
     body.dimensions?.[0] === "date"
       ? { rows: Array.from({ length: 60 }, (_, i) => ({ keys: [day(i + 2)], clicks: i + 2 > 30 ? 10 : 4, impressions: 100 })) }
@@ -272,6 +273,7 @@ test("a Google update during the compared days is named, and google_updates meas
   assert.match(compared.caution, /don't credit or blame/);
   const { effect } = (await call("google_updates", { siteUrl: "sc-domain:a.test" })).updates[0];
   assert.deepEqual([effect.before.clicksPerDay, effect.after.clicksPerDay, effect.daysAfter], [10, 4, 14]);
+  assert.deepEqual(effect.overlaps, ["Earlier update"], "the fortnight before isn't a normal one if another update ran in it");
   assert.equal((await call("compare_periods", { siteUrl: "sc-domain:a.test", days: 5 })).caution, undefined);
 });
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
 import { aiVisibility } from "../aitraffic.js";
-import { rankingUpdates, type RankingUpdate } from "../ranking.js";
+import { rankingUpdates, updatesDuring, type RankingUpdate } from "../ranking.js";
 import { allSearchRows, daysAgo } from "../gsc.js";
 import { hasToken } from "../auth.js";
 import { siteTrafficScope } from "../traffic.js";
@@ -15,7 +15,7 @@ const addDays = (day: string, n: number) => new Date(Date.parse(day) + n * 86_40
 type Day = { clicks: number; impressions: number };
 
 /** Daily averages of the two weeks before the release and the two weeks after the rollout ended. */
-function effect(u: RankingUpdate, days: Map<string, Day>, last: string) {
+function effect(u: RankingUpdate, days: Map<string, Day>, last: string, all: RankingUpdate[]) {
   if (!u.released || !u.completed) return undefined;
   const first = addDays(u.completed, 1);
   const measured = (Date.parse(last) - Date.parse(first)) / 86_400_000 + 1;
@@ -30,7 +30,19 @@ function effect(u: RankingUpdate, days: Map<string, Day>, last: string) {
     return { clicksPerDay: round(sum.clicks / n, 1), impressionsPerDay: round(sum.impressions / n, 1) };
   };
   const after = Math.min(measured, EFFECT_DAYS);
-  return { before: average(addDays(u.released, -EFFECT_DAYS), EFFECT_DAYS), after: average(first, after), daysAfter: after };
+  const start = addDays(u.released, -EFFECT_DAYS);
+  // Two core updates a week apart are common, and then neither side is a normal fortnight.
+  const others = (from: string, to: string) => updatesDuring(all, from, to).filter((o) => o !== u).map((o) => o.name);
+  const mixed = [...new Set([...others(start, addDays(u.released, -1)), ...others(first, addDays(first, after - 1))])];
+  return {
+    before: average(start, EFFECT_DAYS),
+    after: average(first, after),
+    daysAfter: after,
+    ...(mixed.length && {
+      overlaps: mixed,
+      note: "Another update was rolling out in the compared days. Compare whole weeks without one: query_search_analytics takes startDate and endDate.",
+    }),
+  };
 }
 
 export const register: ToolModule = (server, ctx) => {
@@ -90,7 +102,7 @@ export const register: ToolModule = (server, ctx) => {
           siteUrl: site,
           window,
           hostsLeftOut,
-          updates: updates.map((u) => ({ ...u, effect: effect(u, days, last) })),
+          updates: updates.map((u) => ({ ...u, effect: effect(u, days, last, updates) })),
           note:
             "Averages per day over up to 14 days on each side. They show what happened around an update, not that it was the " +
             "cause: season, your own changes and overlapping updates move them too.",
