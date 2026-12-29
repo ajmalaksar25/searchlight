@@ -7,11 +7,10 @@
   "repository": "https://github.com/ajmalaksar25/searchlight",
   "license": "MIT",
   "keywords": ["seo", "search-console", "ai-overviews", "analytics", "indexing", "core-web-vitals"],
-  "skills": ["./skill/"],
   "mcpServers": {
     "searchlight": {
       "command": "npx",
-      "args": ["-y", "@ajmalaksar/searchlight", "serve"],
+      "args": ["-y", "@ajmalaksar/searchlight@0.2.0", "serve"],
       "env": { "SEARCHLIGHT_ENABLE_SETUP": "${SEARCHLIGHT_ENABLE_SETUP:-}" }
     }
   }

@@ -53,20 +53,40 @@ It only reads. To let it make changes too (submit or delete sitemaps, verify a s
 { "env": { "SEARCHLIGHT_ENABLE_SETUP": "1" } }
 ```
 
-### Codex, Cursor, VS Code and other MCP clients
+### Other apps
 
-Needs [Node.js](https://nodejs.org) 20.18.1 or later.
+These need [Node.js](https://nodejs.org) 20.18.1 or later.
+
+**Codex**
+
+```bash
+codex mcp add searchlight -- npx -y @ajmalaksar/searchlight serve
+```
+
+**Grok Build** (Cursor until November 2026). In the terminal:
+
+```bash
+grok mcp add searchlight -- npx -y @ajmalaksar/searchlight serve
+```
+
+For the desktop app, add this to `~/.cursor/mcp.json` and restart it. The folder kept its old name.
 
 ```json
 {
   "mcpServers": {
     "searchlight": {
+      "type": "stdio",
       "command": "npx",
       "args": ["-y", "@ajmalaksar/searchlight", "serve"]
     }
   }
 }
 ```
+
+**VS Code** comes with GitHub Copilot. Put the same block in `.mcp.json` in the folder you work in, or in
+`~/.copilot/mcp-config.json` to have it everywhere.
+
+**Any other app** that runs local MCP servers takes the same command: `npx -y @ajmalaksar/searchlight serve`.
 
 Add `"--setup"` after `"serve"` to let it submit or delete sitemaps, verify a site and create a GA4 property, always after asking
 you. Without it, Searchlight only reads.

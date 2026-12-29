@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "searchlight",
-      "source": "./",
+      "source": "./plugin",
       "description": "SEO in plain English: check a site, fix it, prove it, and write the client report."
     }
   ]
