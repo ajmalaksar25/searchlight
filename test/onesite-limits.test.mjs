@@ -34,7 +34,11 @@ function web(pages) {
   globalThis.fetch = async (url, { signal } = {}) => {
     asked.push(String(url));
     const p = typeof pages[url] === "string" ? { body: pages[url] } : (pages[url] ?? { status: 404 });
-    if (p.hangs) return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    if (p.hangs) {
+      // An open connection keeps Node running, a timeout signal alone does not: Node 20 and 22 would stop here.
+      const open = setInterval(() => {}, 1000);
+      return new Promise((_, reject) => signal.addEventListener("abort", () => (clearInterval(open), reject(signal.reason)), { once: true }));
+    }
     if (p.fails || !Object.keys(pages).some((u) => new URL(u).host === new URL(url).host)) throw new TypeError("fetch failed");
     return new Response(p.body ?? "", { status: p.status ?? 200, headers: { "content-type": "text/html", ...p.headers } });
   };
