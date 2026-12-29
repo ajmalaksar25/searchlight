@@ -15,3 +15,4 @@ config.json
 skills-lock.json
 
 .vercel
+build/

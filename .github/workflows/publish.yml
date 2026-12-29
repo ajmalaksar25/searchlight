@@ -32,8 +32,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: node scripts/check-package.mjs
+      - run: node scripts/build-mcpb.mjs
       - run: npm publish
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" build/searchlight.mcpb --generate-notes # the file Claude Desktop installs
         env:
           GH_TOKEN: ${{ github.token }}
 

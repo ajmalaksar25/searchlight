@@ -2,6 +2,7 @@ import { AI_DATA_START, allSearchRows, daysAgo, runSearchAnalytics, type SearchA
 import { round } from "./util/result.js";
 import { loadCrawl } from "./crawl.js";
 import { hidesFromAi } from "./audit.js";
+import { siteTrafficScope } from "./traffic.js";
 
 /**
  * How a site does inside Google's AI answers (AI Overviews, AI Mode, Discover's AI features), next to its search
@@ -30,10 +31,14 @@ export async function aiVisibility(siteUrl: string, days = 28, limit = 20) {
   const endDate = daysAgo(2);
   const asked = daysAgo(days + 1);
   const startDate = asked < AI_DATA_START ? AI_DATA_START : asked;
-  const window = { siteUrl, startDate, endDate };
   const length = (Date.parse(endDate) - Date.parse(startDate)) / 86_400_000 + 1;
-  const before = { siteUrl, startDate: dayBefore(startDate, length), endDate: dayBefore(startDate, 1) };
-  const comparable = before.startDate >= AI_DATA_START;
+  const previousDates = { startDate: dayBefore(startDate, length), endDate: dayBefore(startDate, 1) };
+  const comparable = previousDates.startDate >= AI_DATA_START;
+  const { dimensionFilters, hostsLeftOut, previousHostsLeftOut } = await siteTrafficScope(
+    siteUrl, { startDate, endDate }, comparable ? previousDates : undefined
+  );
+  const window = { siteUrl, startDate, endDate, dimensionFilters };
+  const before = { siteUrl, ...previousDates, dimensionFilters };
 
   const [ai, overall, previous, images, discover, aiPages, allPages, countries] = await Promise.all([
     aiTotals(window),
@@ -65,6 +70,8 @@ export async function aiVisibility(siteUrl: string, days = 28, limit = 20) {
   return {
     siteUrl,
     window: { startDate, endDate, days: length },
+    hostsLeftOut,
+    previousHostsLeftOut,
     ai,
     previousAi: previous,
     overall,

@@ -98,7 +98,8 @@ export const AI_DATA_START = "2026-05-18";
 
 /** Run a Search Analytics query, mapping our args onto the GSC request body. */
 export async function runSearchAnalytics(
-  args: SearchAnalyticsArgs
+  args: SearchAnalyticsArgs,
+  signal?: AbortSignal
 ): Promise<searchconsole_v1.Schema$SearchAnalyticsQueryResponse> {
   const gsc = await gscClient();
   const dimensions = args.dimensions ?? [];
@@ -126,17 +127,18 @@ export async function runSearchAnalytics(
       },
     ];
   }
-  const res = await gsc.searchanalytics.query({ siteUrl: args.siteUrl, requestBody });
+  const res = await gsc.searchanalytics.query({ siteUrl: args.siteUrl, requestBody }, { signal });
   return res.data;
 }
 
 const MAX_ROWS = 25000; // the most Search Console returns per request
 
 /** Every row of a query, read page by page. */
-export async function allSearchRows(args: Omit<SearchAnalyticsArgs, "rowLimit" | "startRow">): Promise<AnalyticsRow[]> {
+export async function allSearchRows(args: Omit<SearchAnalyticsArgs, "rowLimit" | "startRow">, signal?: AbortSignal): Promise<AnalyticsRow[]> {
   const rows: AnalyticsRow[] = [];
   for (;;) {
-    const page = (await runSearchAnalytics({ ...args, rowLimit: MAX_ROWS, startRow: rows.length })).rows ?? [];
+    signal?.throwIfAborted();
+    const page = (await runSearchAnalytics({ ...args, rowLimit: MAX_ROWS, startRow: rows.length }, signal)).rows ?? [];
     rows.push(...page);
     if (page.length < MAX_ROWS) return rows;
   }

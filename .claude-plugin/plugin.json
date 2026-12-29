@@ -1,7 +1,7 @@
 {
   "name": "searchlight",
   "version": "0.1.0",
-  "description": "Technical SEO that fixes itself: audit a site, see how Google and its AI answers show it, fix the code, deploy and verify.",
+  "description": "SEO in plain English: check a site, see how Google and its AI answers show it, fix it, prove it, and write the client report.",
   "author": { "name": "Ajmal Aksar", "url": "https://github.com/ajmalaksar25" },
   "homepage": "https://searchlight.ajmalaksar.com",
   "repository": "https://github.com/ajmalaksar25/searchlight",

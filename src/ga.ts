@@ -130,14 +130,14 @@ export const AI_ASSISTANTS =
 /** Run a GA4 report and flatten rows to plain objects keyed by dimension/metric name. */
 export async function runReport(
   propertyId: string,
-  opts: { days?: number; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string }
+  opts: { days?: number; range?: { startDate: string; endDate: string }; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string }
 ): Promise<{ rows: GaReportRow[]; totals: GaReportRow }> {
   const data = await gaData();
   const dims = opts.dimensions ?? [];
   const days = opts.days ?? 28;
   const body: analyticsdata_v1beta.Schema$RunReportRequest = {
     // Relative dates are resolved in the property's own time zone; `today` counts as one of the days.
-    dateRanges: [{ startDate: days > 1 ? `${days - 1}daysAgo` : "today", endDate: "today" }],
+    dateRanges: [opts.range ?? { startDate: days > 1 ? `${days - 1}daysAgo` : "today", endDate: "today" }],
     dimensions: dims.map((name) => ({ name })),
     metrics: opts.metrics.map((name) => ({ name })),
     limit: String(opts.limit ?? 100),

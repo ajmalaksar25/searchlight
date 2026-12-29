@@ -20,7 +20,7 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Freeze a baseline snapshot of site health",
       description:
-        "Capture today's diagnosis (health score, indexed counts, 28-day traffic, and the actionable issue list) " +
+        "Capture today's diagnosis (health score if available, indexed counts, 28-day traffic, and issues) " +
         "as a dated snapshot under the local cache. Run this BEFORE making changes so you have a baseline, then " +
         "again later — use progress_report to prove what improved. Re-running on the same day overwrites that " +
         "day's snapshot. Run refresh_coverage first for the fullest picture.",
@@ -76,7 +76,7 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Progress report (diff two baseline snapshots)",
       description:
-        "Compare two baseline snapshots and report what changed: health-score and grade movement, indexed/traffic " +
+        "Compare two snapshots and report health changes when both grades use the same method, indexed/traffic " +
         "deltas, and which issues were RESOLVED, which are NEW, and which PERSIST. Defaults to oldest→newest; pass " +
         "from/to (YYYY-MM-DD, from list_snapshots) to compare specific days. This is how before→after is proven.",
       inputSchema: {

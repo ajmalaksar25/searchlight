@@ -282,7 +282,7 @@ Always available (read-only): `auth_status`, `auth_login`, `list_sites`, `use_si
 `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `google_updates`, `keyword_ideas`, `inspect_url`,
 `coverage_report`, `refresh_coverage`, `crawl_site`, `site_audit`, `export_report`,
 `diagnose_site`, `audit_page`, `page_speed`, `snapshot_baseline`, `list_snapshots`,
-`progress_report`, `ga_list_properties`, `ga_measurement_id`, `ga_report`, `list_sitemaps`,
+`progress_report`, `client_report`, `client_profile`, `work_log`, `ga_list_properties`, `ga_measurement_id`, `ga_report`, `list_sitemaps`,
 `setup_status`.
 
 With `--write` (or `--setup`): `submit_sitemap`, `delete_sitemap`, `submit_indexnow`.

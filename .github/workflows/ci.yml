@@ -50,3 +50,4 @@ jobs:
       - run: npm run build
       - run: node scripts/sync-version.mjs --check
       - run: node scripts/check-package.mjs
+      - run: node scripts/build-mcpb.mjs

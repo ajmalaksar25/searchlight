@@ -24,8 +24,10 @@ export interface Snapshot {
   siteUrl: string;
   date: string; // UTC YYYY-MM-DD (the snapshot's filename key)
   capturedAt: string; // full ISO timestamp
-  healthScore: number;
-  grade: string;
+  scoreVersion?: number; // absent in snapshots that based the grade on the share indexed
+  healthScore: number | null;
+  grade: string | null;
+  hostsLeftOut?: Diagnosis["hostsLeftOut"];
   headline: string;
   metrics: Diagnosis["metrics"];
   issueCounts: {
@@ -63,6 +65,8 @@ export async function captureSnapshot(siteUrl: string): Promise<Snapshot> {
     siteUrl,
     date: todayUTC(),
     capturedAt: new Date().toISOString(),
+    scoreVersion: 2,
+    hostsLeftOut: d.hostsLeftOut,
     healthScore: d.healthScore,
     grade: d.grade,
     headline: d.headline,
@@ -101,7 +105,13 @@ export function listSnapshotDates(siteUrl: string): string[] {
 export function loadSnapshot(siteUrl: string, date: string): Snapshot | null {
   try {
     const raw = fs.readFileSync(path.join(siteDir(siteUrl), "snapshots", `${date}.json`), "utf8");
-    return JSON.parse(raw) as Snapshot;
+    const snapshot = JSON.parse(raw) as Snapshot;
+    if (snapshot.scoreVersion === undefined && snapshot.metrics.inspected === 0) {
+      snapshot.healthScore = null;
+      snapshot.grade = null;
+      snapshot.headline = "No pages were inspected for indexing when this snapshot was saved.";
+    }
+    return snapshot;
   } catch {
     return null;
   }
@@ -121,7 +131,8 @@ export interface ProgressReport {
   from: { date: string; capturedAt: string };
   to: { date: string; capturedAt: string };
   headline: string;
-  healthScore: MetricDelta & { grade: { from: string; to: string } };
+  healthScore: NullableDelta & { grade: { from: string | null; to: string | null } };
+  hostsLeftOut: { from: Snapshot["hostsLeftOut"]; to: Snapshot["hostsLeftOut"] };
   metrics: {
     indexed: MetricDelta;
     notIndexed: MetricDelta;
@@ -159,12 +170,19 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   const newly = to.findings.filter((f) => !fromIds.has(f.id));
   const persisting = to.findings.filter((f) => fromIds.has(f.id));
 
-  const scoreChange = to.healthScore - from.healthScore;
+  const sameScoring = from.scoreVersion === to.scoreVersion;
+  const health = nullableDelta(from.healthScore, to.healthScore);
+  if (!sameScoring) health.change = null;
+  const scoreChange = health.change;
   const indexedChange = to.metrics.indexed - from.metrics.indexed;
   const clicks = nullableDelta(from.metrics.clicks28d, to.metrics.clicks28d);
 
   const parts: string[] = [];
-  if (scoreChange !== 0) {
+  if (!sameScoring) {
+    parts.push("Health grades are not comparable because the scoring method changed");
+  } else if (scoreChange === null) {
+    parts.push("No health comparison is available because at least one report has no grade");
+  } else if (scoreChange !== 0) {
     parts.push(`Health ${scoreChange > 0 ? "up" : "down"} ${Math.abs(scoreChange)} pts (${from.healthScore}→${to.healthScore}, grade ${from.grade}→${to.grade})`);
   } else {
     parts.push(`Health unchanged at ${to.healthScore} (grade ${to.grade})`);
@@ -176,7 +194,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
 
   const headline =
     parts.length > 1 || scoreChange !== 0 || resolved.length || newly.length || indexedChange
-      ? parts.join("; ") + "."
+      ? parts.join(". ") + "."
       : `No measurable change between ${from.date} and ${to.date}.`;
 
   return {
@@ -184,7 +202,8 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
     from: { date: from.date, capturedAt: from.capturedAt },
     to: { date: to.date, capturedAt: to.capturedAt },
     headline,
-    healthScore: { ...delta(from.healthScore, to.healthScore), grade: { from: from.grade, to: to.grade } },
+    healthScore: { ...health, grade: { from: from.grade, to: to.grade } },
+    hostsLeftOut: { from: from.hostsLeftOut, to: to.hostsLeftOut },
     metrics: {
       indexed: delta(from.metrics.indexed, to.metrics.indexed),
       notIndexed: delta(from.metrics.notIndexed, to.metrics.notIndexed),

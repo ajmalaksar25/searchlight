@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import type { CheerioAPI } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
 import { FETCH_TIMEOUT_MS } from "./util/web.js";
+import { detectPlatform, editsInMenus, stepsFor } from "./platforms.js";
 
 const require = createRequire(import.meta.url);
 
@@ -33,6 +34,7 @@ export interface AuditResult {
     h1Count: number;
     wordCount: number;
     framework: string | null;
+    platform: string | null;
     analytics: { ga4: string | null; gtm: string | null; universal: string | null };
     jsonLdTypes: string[];
     imagesMissingAlt: number;
@@ -104,6 +106,7 @@ export interface PageSignals {
   hasViewport: boolean;
   htmlLang: string | null;
   framework: string | null;
+  platform: string | null; // the website builder, e.g. Wix
   analytics: { ga4: string | null; gtm: string | null; universal: string | null };
   consentHint: boolean; // a consent banner / CMP was detected in the HTML
   openGraph: Record<string, string | null>;
@@ -134,6 +137,7 @@ export function analyzeHtml(
   const $ = load(html);
   const analytics = detectAnalytics(html);
   const framework = detectFramework(html, $);
+  const platform = detectPlatform(html, opts.url);
   // A consent banner / CMP means analytics may be consent-gated (loads only after
   // the user accepts), so a static-HTML "no tag" reading can be a false negative.
   const consentHint =
@@ -251,6 +255,7 @@ export function analyzeHtml(
     hasViewport,
     htmlLang,
     framework,
+    platform,
     analytics,
     consentHint,
     openGraph,
@@ -393,7 +398,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   if (sig.h1Count === 0) {
     add("warning", "h1:missing", "No H1 heading", "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1>.");
   } else if (sig.h1Count > 1) {
-    add("info", "h1:multiple", `${sig.h1Count} H1 headings`, "Multiple H1s can dilute the page's main topic signal.", "Prefer a single H1, with H2/H3 for subsections.");
+    add("info", "h1:multiple", `${sig.h1Count} H1 headings`, "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 and use H2 or H3 for the rest.");
   }
 
   // --- viewport (mobile) ---
@@ -441,24 +446,28 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   }
 
   // --- analytics tag ---
-  if (!sig.analytics.ga4 && !sig.analytics.gtm && !sig.analytics.universal) {
-    if (sig.consentHint) {
+  if (!sig.analytics.ga4 && !sig.analytics.gtm) {
+    if (sig.analytics.universal) {
+      add("warning", "analytics:retired", "The Google Analytics tag on this page no longer works", "This is a Universal Analytics tag. Google switched that version off in July 2023, so visits may not be counted at all.", "Create a Google Analytics 4 property and put its G- tag in place of the old one. If GA4 is loaded another way, only remove the old tag.", sig.analytics.universal);
+    } else if (sig.consentHint) {
       add("info", "analytics:consent-gated", "No analytics tag in the initial HTML (a consent banner was detected)", "A consent/cookie banner is present, so a GA4 tag may load only after the visitor accepts — which a static HTML check like this can't see. It may already be working.", "Verify in a browser: accept the banner, then check for a gtag/collect request in the Network tab (or Tag Assistant). Only add a tag if none fires.");
     } else {
       add("info", "analytics:missing", "No Google Analytics tag found in the HTML", "No GA4/GTM tag is in the served HTML. If you inject it via GTM or client-side JS it may still fire — a static check can't confirm that.", "If the page truly has no analytics, add the GA4 tag (gtag.js). Otherwise verify it fires in the browser (Network tab / Tag Assistant).");
     }
   }
 
-  // --- attach framework-aware fix snippets (emitted as data for any harness) ---
+  // --- attach the fix as data: clicks for a website builder, a code snippet for the rest ---
   for (const f of findings) {
-    const fix = fixFor(f.id, sig.framework);
+    const steps = stepsFor(f.id, sig.platform);
+    const fix = editsInMenus(sig.platform) ? undefined : fixFor(f.id, sig.framework);
+    if (steps) f.steps = steps;
     if (fix) f.fix = fix;
   }
 
   // --- score ---
   let score = 100;
   for (const f of findings) score -= f.severity === "critical" ? 15 : f.severity === "warning" ? 6 : 2;
-  score = Math.max(0, Math.min(100, score));
+  score = Math.max(0, Math.min(findings.some((f) => f.severity === "critical") ? 84 : 100, score)); // no A with a critical finding
   const grade = score >= 85 ? "A" : score >= 70 ? "B" : score >= 55 ? "C" : score >= 40 ? "D" : "F";
 
   return {
@@ -479,6 +488,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
       h1Count: sig.h1Count,
       wordCount: sig.wordCount,
       framework: sig.framework,
+      platform: sig.platform,
       analytics: sig.analytics,
       jsonLdTypes: sig.jsonLdTypes,
       imagesMissingAlt: sig.imagesMissingAlt,
@@ -519,6 +529,7 @@ function emptyResult(url: string, finalUrl: string, status: number, findings: Fi
       h1Count: 0,
       wordCount: 0,
       framework: null,
+      platform: null,
       analytics: { ga4: null, gtm: null, universal: null },
       jsonLdTypes: [],
       imagesMissingAlt: 0,

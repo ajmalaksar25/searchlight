@@ -8,7 +8,7 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Diagnose site health (why + what to do)",
       description:
-        "A plain-English health report for a property: an overall score + headline, and findings triaged into " +
+        "A plain-English health report with a grade when pages have been inspected, and findings grouped into " +
         "'fix now' (critical), 'worth improving', 'looks scary but is fine', and 'working' — each with WHY it " +
         "matters and what to do about it. Combines cached coverage with live checks (sitemap + robots " +
         "reachability) and 28-day traffic. Run refresh_coverage first for the fullest picture.",

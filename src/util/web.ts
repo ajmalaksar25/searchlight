@@ -7,14 +7,42 @@
 /** A page that has not finished by now counts as a fetch error, so one stuck URL can't hang a run. */
 export const FETCH_TIMEOUT_MS = 30_000;
 
+/** A single request must fit both its own timeout and the remaining crawl budget. */
+export function requestSignal(budget?: AbortSignal) {
+  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  return budget ? AbortSignal.any([budget, timeout]) : timeout;
+}
+
 /** GET a URL as text, throwing on a non-2xx status. Caller supplies the UA. */
-export async function fetchText(url: string, userAgent: string): Promise<string> {
+export async function fetchText(url: string, userAgent: string, budget?: AbortSignal): Promise<string> {
   const res = await fetch(url, {
     headers: { "User-Agent": userAgent },
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    signal: requestSignal(budget),
   });
   if (!res.ok) throw new Error(`fetch ${url} -> ${res.status}`);
   return res.text();
+}
+
+/** Match whole path segments, with either spelling of a prefix's trailing slash. */
+export function boundaryFor(siteUrl: string): (url: string) => boolean {
+  const domain = siteUrl.startsWith("sc-domain:") ? siteUrl.slice("sc-domain:".length).toLowerCase() : null;
+  let root: URL;
+  try {
+    root = new URL(domain ? "https://" + domain : siteUrl);
+  } catch {
+    return () => false;
+  }
+  const prefix = root.pathname.replace(/\/+$/, "");
+  return (url) => {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+      if (domain) return u.hostname === domain || u.hostname.endsWith("." + domain);
+      return u.host === root.host && (u.pathname === prefix || u.pathname.startsWith(prefix + "/"));
+    } catch {
+      return false;
+    }
+  };
 }
 
 export function decodeEntities(s: string): string {

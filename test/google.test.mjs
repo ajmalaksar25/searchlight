@@ -39,7 +39,7 @@ test("'last N days' windows hold exactly N days", async () => {
   await call("query_search_analytics", { siteUrl: "sc-domain:a.test" });
   await call("find_opportunities", { siteUrl: "sc-domain:a.test", days: 90 });
   await call("account_overview");
-  assert.deepEqual(bodies.map(days), [7, 28, 90, 28]);
+  assert.deepEqual(bodies.map(days), [7, 28, 90, 28, 28]); // the overview also reads the period before
 });
 
 test("daysAgo counts in Pacific time, the zone Search Console dates use", () => {

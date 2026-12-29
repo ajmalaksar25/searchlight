@@ -4,6 +4,7 @@ import { aiVisibility } from "../aitraffic.js";
 import { rankingUpdates, type RankingUpdate } from "../ranking.js";
 import { allSearchRows, daysAgo } from "../gsc.js";
 import { hasToken } from "../auth.js";
+import { siteTrafficScope } from "../traffic.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 const EFFECT_DAYS = 14; // whole weeks, so weekdays weigh the same on both sides
@@ -81,10 +82,14 @@ export const register: ToolModule = (server, ctx) => {
           return ok({ updates, hint: "Sign in and pass siteUrl to see what each update did to that site." });
         }
         const last = daysAgo(2);
-        const rows = await allSearchRows({ siteUrl: site, startDate: daysAgo(HISTORY_DAYS), endDate: last, dimensions: ["date"] });
+        const window = { startDate: daysAgo(HISTORY_DAYS), endDate: last };
+        const { dimensionFilters, hostsLeftOut } = await siteTrafficScope(site, window);
+        const rows = await allSearchRows({ siteUrl: site, ...window, dimensionFilters, dimensions: ["date"] });
         const days = new Map(rows.map((r) => [r.keys?.[0] ?? "", { clicks: r.clicks ?? 0, impressions: r.impressions ?? 0 }]));
         return ok({
           siteUrl: site,
+          window,
+          hostsLeftOut,
           updates: updates.map((u) => ({ ...u, effect: effect(u, days, last) })),
           note:
             "Averages per day over up to 14 days on each side. They show what happened around an update, not that it was the " +

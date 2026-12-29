@@ -24,7 +24,11 @@ check the live result. Every item below has to make that loop easier to start, m
 - **AI answers:** `ai_visibility`, `ga_report` preset `ai_assistants`, checks for blocked search crawlers and `nosnippet`.
 - **Google updates:** `google_updates`, and a warning in every comparison that spans one.
 - **Other engines:** `submit_indexnow` for Bing and others.
-- **Install:** `audit example.com` without an account, plugin for Claude Code, entry in the MCP Registry, a sign-in client
+- **For marketers:** `client_report` (a file to send or print), `client_profile` and `work_log` to remember each client,
+  `account_overview` that shows which sites moved, ready-made prompts, and fix steps for 11 website platforms.
+- **Truth:** no grade without evidence, an unfinished crawl is called a sample, and login subdomains no longer distort
+  totals.
+- **Install:** `searchlight.mcpb` for Claude Desktop, `audit example.com` without an account, plugin for Claude Code, entry in the MCP Registry, a sign-in client
   that is given once and remembered.
 
 ## Next, in this order
@@ -36,7 +40,7 @@ check the live result. Every item below has to make that loop easier to start, m
    matters (pages dropped from the index, new errors, a fall that no Google update explains). Silent when all is well.
    Done when a planted noindex is reported on the next run, and a normal week reports nothing.
 3. **The whole brand.** Put Search Console's profile properties (Instagram, YouTube, TikTok, X) next to the website in
-   `account_overview`, and show searches for the brand name apart from the rest.
+   the client report. They already appear in `account_overview`.
 4. **Bing's own data.** Queries, pages and crawl problems from the Bing Webmaster API (free key). Bing's AI report has
    no API yet; add it when it does.
 5. **Freshness that means something.** List pages that lose clicks and have not changed for long, and sitemaps whose

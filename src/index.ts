@@ -14,6 +14,7 @@ import { refreshCoverage } from "./coverage.js";
 import { crawlSite } from "./crawl.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
+import { savePagespeedKey } from "./keys.js";
 import { installSkill } from "./skill-install.js";
 
 const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
@@ -24,6 +25,7 @@ Usage:
                              client_secret JSON file from Google Cloud (see: setup)
   searchlight logout           Remove the stored token
   searchlight status           Show authentication + onboarding status
+  searchlight pagespeed-key <key>  Save a free Google key for page speed checks
   searchlight setup            Guided first-run: what to set up next
   searchlight sites            Manage the property registry:
                              sites list
@@ -206,14 +208,14 @@ function auditSiteCmd(args: string[], fixes = false): void {
   const target = args.find((a) => !a.startsWith("--"));
   if (!target) throw new Error("Usage: searchlight audit-site <alias|siteUrl>  (run crawl-site first)");
   const a = siteAudit(resolveAlias(target));
-  console.error(`\n${a.siteUrl} — site audit (${a.grade}, ${a.score}/100)`);
+  console.error(`\n${a.siteUrl} — site audit${a.score === null ? "" : ` (${a.grade}, ${a.score}/100)`}`);
   console.error(`  ${a.headline}`);
-  console.error(`  ${a.crawledPages} pages | ${a.metrics.indexable} indexable | ${a.metrics.broken} broken | ${a.metrics.orphans} orphaned`);
+  console.error(`  ${a.metrics.htmlPages} pages read | ${a.metrics.indexable} indexable | ${a.metrics.broken} broken | ${a.metrics.orphans ?? "not yet known how many"} orphaned`);
   if (a.findings.length) {
     console.error("  Findings (worst first):");
     for (const f of a.findings) {
       console.error(`   [${f.severity}] ${f.title}`);
-      if (fixes) console.error(`      Fix: ${f.whatToDo}`);
+      if (fixes) console.error(`      Fix: ${f.whatToDo}${f.steps ? `\n      In ${f.steps.platform}: ${f.steps.steps}` : ""}`);
     }
   }
 }
@@ -261,6 +263,11 @@ async function main(): Promise<void> {
     case "login":
       if (argv[1]) saveClientFile(argv[1]);
       await login();
+      break;
+    case "pagespeed-key":
+      if (!argv[1]) throw new Error("Usage: searchlight pagespeed-key <key>");
+      savePagespeedKey(argv[1]);
+      console.error("Saved. Restart your AI app to use it.");
       break;
     case "logout":
       logout();

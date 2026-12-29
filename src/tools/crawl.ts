@@ -25,6 +25,7 @@ export const register: ToolModule = (server, ctx) => {
         "again to continue where it left off. Obeys robots.txt and a concurrency cap. Run this before site_audit.",
       inputSchema: {
         siteUrl: siteUrlOptional,
+        timeBudgetSeconds: z.number().positive().max(50).optional().describe("Seconds to spend on this call. Default 40. Progress is saved."),
         maxPages: z
           .number()
           .int()
@@ -38,10 +39,10 @@ export const register: ToolModule = (server, ctx) => {
           .describe("Start a fresh crawl, e.g. after fixes. The replaced one is kept for site_audit compare. Default false (resume)."),
       },
     },
-    async ({ siteUrl, maxPages, reset }) => {
+    async ({ siteUrl, maxPages, reset, timeBudgetSeconds = 40 }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        const progress = await crawlSite(resolved, { maxPages, reset });
+        const progress = await crawlSite(resolved, { maxPages, reset, timeBudgetMs: Math.ceil(timeBudgetSeconds * 1000) });
         return ok(progress);
       } catch (e) {
         return fail(e);
@@ -93,7 +94,7 @@ export const register: ToolModule = (server, ctx) => {
       title: "Export the site audit as a shareable Markdown report",
       description:
         "Format the crawl's site_audit into a single, copy-paste Markdown report (for a founder, developer, or " +
-        "client): grade, metrics, and every finding triaged with its fix and example URLs. Run crawl_site first. " +
+        "client): grade when available, metrics, and every finding with its fix and examples. Run crawl_site first. " +
         "Returns Markdown text ready to paste into a doc, issue, or email.",
       inputSchema: { siteUrl: siteUrlOptional },
     },

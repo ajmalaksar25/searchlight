@@ -56,6 +56,9 @@ Summarize their answers as a short plan and get a yes before executing.
 - `google_updates <site>` → before you explain any rise or fall: did a Google update roll out in those days? Mention an announced one, and advise against big rewrites while it rolls out.
 - `ga_report` (preset `traffic`) / `query_search_analytics` (preset `top_pages`) / `find_opportunities` → is anyone arriving, and from where.
 
+- When the site is hosted (WordPress, Shopify, Wix, ...), findings carry `steps`: the clicks in that platform. Give those, with the exact text to paste, instead of code.
+- `client_profile` / `work_log` → what is already known about this client. Log each finished fix with `work_log`, in words the client understands.
+
 Present findings as **plain-English, triaged** ("fix now: …, here's why, here's the fix"). Distinguish what to worry about vs what's normal (e.g. "Page with redirect" is usually fine). **If the command was `audit`, stop here:** give the triaged picture and ask whether to fix the things worth fixing (which continues into §3).
 
 ## 3. Plan → confirm → execute
@@ -93,6 +96,9 @@ Then verify against the deployed URL (below). With write mode on, offer `submit_
 
 ## 5. Verify and report
 Once the deploy is live, `crawl_site` once with `reset: true`, again without it until `done`, then `site_audit` with `compare: true` for fixed / new / still-open per rule. Re-run `diagnose_site` / `inspect_url` / `audit_page` to confirm each fix resolved — verify in-browser / against the deployed URL, don't just claim it. Then **capture an "after": `snapshot_baseline <site>` again, and run `progress_report <site>`** to diff against the baseline from §2 — that's the real, repeatable before→after (resolved / new / persisting issues + score & traffic deltas), not a hand-built table. Report what changed, what's still **pending external systems** and why (Google re-crawl ~days; GA "active" flag ~48h; these delays are identical for manual or automated, so they don't count against setup time), and the next-best action.
+
+## Client report
+When someone owes a client or a boss a report: `client_report` with `preview: true` → read `askFirst`, ask those questions in one message, agree the summary and next steps, then call it again to write the file. Several sites: `account_overview` with `days: 7` shows which moved.
 
 ## Honesty rules
 - Say what the tool **can't** see or do (no backlinks API; removals/manual-actions are UI-only → deep-link; DNS verification needs the user; new GA/GTM **accounts** can't be API-created).

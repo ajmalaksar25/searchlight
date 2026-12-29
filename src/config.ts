@@ -5,9 +5,10 @@ import os from "node:os";
 /**
  * Read an env var by suffix, preferring the new SEARCHLIGHT_ prefix and falling
  * back to the legacy GSC_ prefix, so setups from before the rename keep working.
+ * An option left empty in Claude Desktop arrives as "" or as the literal "${user_config.name}": both mean unset.
  */
 export function env(suffix: string): string | undefined {
-  return process.env[`SEARCHLIGHT_${suffix}`] ?? process.env[`GSC_${suffix}`];
+  return [process.env[`SEARCHLIGHT_${suffix}`], process.env[`GSC_${suffix}`]].find((v) => v && !v.startsWith("${"));
 }
 
 /**
@@ -37,6 +38,8 @@ export const CONFIG_DIR = resolveConfigDir();
 export const TOKEN_PATH = path.join(CONFIG_DIR, "token.json");
 /** The user's own Google sign-in client, saved by the first `login <file>`. */
 export const CLIENT_PATH = path.join(CONFIG_DIR, "client.json");
+/** API keys saved with `searchlight pagespeed-key <key>`. */
+export const KEYS_PATH = path.join(CONFIG_DIR, "keys.json");
 export const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
 export const SITES_DIR = path.join(CONFIG_DIR, "sites");
 

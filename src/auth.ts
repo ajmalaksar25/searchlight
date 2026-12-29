@@ -342,7 +342,7 @@ export function setupState(): { state: SetupState; nextStep: string } {
     return {
       state: "needs_pagespeed_key",
       nextStep:
-        "Optional: set SEARCHLIGHT_PAGESPEED_API_KEY to enable page-speed / Core Web Vitals tools.",
+        "Ready. Optional: a free Google key adds page speed (run `searchlight pagespeed-key <key>`; page_speed has the steps).",
     };
   }
   return { state: "ready", nextStep: "All set." };
