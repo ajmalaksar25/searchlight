@@ -1,5 +1,5 @@
 import type { Finding, Severity } from "./diagnose.js";
-import { crawlStatus, HEAVY_IMAGE_KB, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
+import { crawlStatus, HEAVY_IMAGE_KB, loadCrawl, loadImageAnswers, loadKnown, loadPreviousCrawl, weightKnown, type ImageAnswers, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { hidesFromAi } from "./audit.js";
 import { normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
@@ -80,7 +80,12 @@ export interface RuleAudit extends Partial<Pick<Finding, "severity" | "title" | 
   note?: string;
 }
 
-const IMAGE_RULES = new Set(["social:image-broken", "img:heavy"]);
+/** The rules that need an answer from the image's server, with the images a page is reported for and those it has. */
+const IMAGE_RULES: Record<string, { bad: (r: CrawlRecord) => string[]; all: (r: CrawlRecord) => string[]; known: typeof loadKnown }> = {
+  "social:image-broken": { bad: (r) => (r.brokenShareImage ? [r.brokenShareImage.url] : []), all: (r) => (r.shareImage ? [r.shareImage] : []), known: loadKnown },
+  "img:heavy": { bad: (r) => (r.heavyImages ?? []).map((i) => i.url), all: (r) => r.images ?? [], known: weightKnown },
+};
+const isHtml = (r: CrawlRecord) => r.status === 200 && (r.contentType ?? "").includes("text/html");
 const NO_CRAWL = "No crawl data yet — run crawl_site first, then re-run site_audit.";
 // One page of a rule list ends at whichever comes first. A single row is never cut.
 const PAGE_ROWS = 50;
@@ -88,6 +93,21 @@ const PAGE_LINKS = 500;
 
 export function siteAudit(siteUrl: string): SiteAudit {
   return analyzeCrawl(siteUrl, loadCrawl(siteUrl)).audit;
+}
+
+/** For a baseline: the pages the crawl read, how many each rule affects, and on how many it could not be settled. */
+export function pageCheckCounts(siteUrl: string): { urls: string[]; affected: Record<string, number>; notKnown: Record<string, number> } {
+  const cache = loadCrawl(siteUrl);
+  const pages = Object.values(cache).filter(isHtml);
+  const images = loadImageAnswers(siteUrl);
+  const counts = (entries: [string, number][]) => Object.fromEntries(entries.filter(([, n]) => n > 0));
+  return {
+    urls: pages.map((r) => r.url),
+    affected: counts([...analyzeCrawl(siteUrl, cache).rules].map(([id, { records }]) => [id, records.length])),
+    // Images are not recorded in a crawl by an older version.
+    notKnown: counts(Object.entries(IMAGE_RULES).map(([id, { all, bad, known }]) =>
+      [id, pages.filter((r) => !bad(r).length && !(r.images && all(r).every((url) => known(images?.[url])))).length])),
+  };
 }
 
 function findRule(rules: Map<string, Rule>, rule: string): Rule {
@@ -150,23 +170,31 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   }
   const before = analyzeCrawl(siteUrl, previous.records, previous);
   const compareOrphans = previous.done && latest.done;
+  const imagesNow: ImageAnswers | undefined = loadImageAnswers(siteUrl);
 
   const linkedFromKnown = new Set(Object.values(cache).filter((r) => previous.records[r.url]).flatMap((r) => [...r.internalLinks, r.finalUrl]));
 
   const changes = (id: string) => {
     const was = new Set(before.rules.get(id)!.records.map((r) => r.url));
     const now = after.rules.get(id)!.records;
-    // Not proof that something broke: nothing the earlier crawl read leads to this page, or that crawl did not check for this.
-    const uncheckedBefore = ({ url }: CrawlRecord) => {
-      const old = previous.records[url];
-      return old ? (IMAGE_RULES.has(id) && old.status === 200 && !old.images) : !(previous.done && linkedFromKnown.has(url));
+    const aboutTheAddress = /^(status|redirect):/.test(id);
+    const image = IMAGE_RULES[id];
+    // Not proof that something broke: the earlier crawl did not read this page, or could not check it for this. An address
+    // that fails now is new when a page read before leads to it, because that crawl would have found it.
+    const uncheckedBefore = (r: CrawlRecord) => {
+      const old = previous.records[r.url];
+      if (aboutTheAddress) return !old && !(previous.done && linkedFromKnown.has(r.url));
+      if (old?.status !== 200 || (isHtml(r) && !isHtml(old))) return true;
+      return !!image && image.bad(r).every((url) => !old.images || (image.all(old).includes(url) && !image.known(previous.images?.[url])));
     };
+    // An image that was bad, is still on the page, and gave no answer this time.
+    const imageUnknown = (old: CrawlRecord) =>
+      !!image && image.bad(old).some((url) => image.all(cache[old.url]).includes(url) && !image.known(imagesNow?.[url]));
     const nowUrls = new Set(now.map((r) => r.url));
     const gone = before.rules.get(id)!.records.filter((r) => !nowUrls.has(r.url));
     // Fixed needs proof: the new crawl opened the page again. One it did not come across (removed, no longer linked, kept
     // out by robots.txt, or not reached yet) or that failed to load says nothing about its title or description.
-    const aboutTheAddress = /^(status|redirect):/.test(id);
-    const visited = ({ url }: CrawlRecord) => url in cache && (aboutTheAddress || (cache[url].status > 0 && cache[url].status < 400));
+    const visited = (r: CrawlRecord) => r.url in cache && (aboutTheAddress || (cache[r.url].status > 0 && cache[r.url].status < 400)) && !imageUnknown(r);
     return {
       stillOpen: now.filter((r) => was.has(r.url)), // the order rows are listed in: open ones first
       new: now.filter((r) => !was.has(r.url) && !uncheckedBefore(r)),
@@ -176,11 +204,11 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     };
   };
 
-  const pagesOf = (records: CrawlCache) => Object.values(records).filter((r) => r.status === 200).map((r) => r.url);
+  const pagesOf = (records: CrawlCache) => new Set(Object.values(records).filter(isHtml).map((r) => r.url));
   const [readBefore, readNow] = [pagesOf(previous.records), pagesOf(cache)];
-  const onlyNow = readNow.filter((url) => !previous.records[url]).length;
-  const onlyBefore = readBefore.filter((url) => !cache[url]).length;
-  const samePages = onlyNow + onlyBefore <= Math.max(readBefore.length, readNow.length) / 10;
+  const onlyNow = [...readNow].filter((url) => !readBefore.has(url)).length;
+  const onlyBefore = [...readBefore].filter((url) => !readNow.has(url)).length;
+  const samePages = onlyNow + onlyBefore <= Math.max(readBefore.size, readNow.size) / 10;
   const notes = [
     samePages ? "" : `Don't compare the two grades: the crawls did not read the same pages (${onlyNow} only now, ${onlyBefore} only before). The counts per rule do hold.`,
     latest.done ? "" : "The new crawl is not finished: run crawl_site (without reset) until done.",
@@ -205,7 +233,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     return {
       ...head,
       rules,
-      ...(latest.done && rules.some((r) => "notRecrawled" in r) && { notRecrawled: "Pages the new crawl did not come across or could not open: removed, no longer linked, or blocked. Don't call them fixed without checking." }),
+      ...(latest.done && rules.some((r) => "notRecrawled" in r) && { notRecrawled: "Pages the new crawl did not come across or could not open (removed, no longer linked, or blocked), or whose image gave no answer. Don't call them fixed without checking." }),
       ...(rules.some((r) => "notCheckedBefore" in r) && { notCheckedBefore: "Affected pages the earlier crawl did not read or did not check for this. They may have been like this all along." }),
       hint: "For the pages behind a count, call site_audit with compare: true and that rule.",
     };
@@ -251,7 +279,7 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
     .sort((a, b) => b.inLinks - a.inLinks)
     .slice(0, 10);
 
-  const html200 = records.filter((r) => r.status === 200 && (r.contentType ?? "").includes("text/html"));
+  const html200 = records.filter(isHtml);
 
   // orphans: reachable 200 HTML pages nothing links to (excludes homepages at path "/")
   const orphans = status.done ? html200.filter(
@@ -328,7 +356,10 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
   const served = new Set(html200.map((r) => new URL(r.url).host));
   const competing = new Set([
     ...[...served].filter((h) => h.startsWith("www.") && served.has(h.slice(4))).map((h) => h.slice(4)),
-    ...tempRedirects.filter((r) => bare(r.url) === bare(r.finalUrl) && new URL(r.url).host !== new URL(r.finalUrl).host).map((r) => bare(r.url)),
+    ...tempRedirects.flatMap((r) => r.redirectChain.flatMap(({ url, status }, i) => {
+      const to = r.redirectChain[i + 1]?.url ?? r.finalUrl;
+      return [302, 307].includes(status) && bare(url) === bare(to) && new URL(url).host !== new URL(to).host ? [bare(url)] : [];
+    })),
   ]);
   const canonMatters = missingCanon.some((r) => competing.has(bare(r.url)));
   const hostProtoMismatch: CrawlRecord[] = [];

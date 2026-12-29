@@ -27,6 +27,7 @@ const MAX_REDIRECT_HOPS = 8;
 const MAX_IMAGES = 300; // looked at per crawl
 export const HEAVY_IMAGE_KB = 500;
 const IMAGE_HOPS = 3;
+const IMAGE_TRIES = 2; // calls that may run out of time on one image before the crawl goes on without it
 const MAX_CHILD_SITEMAPS = 1000; // of one sitemap index; Google itself allows 50,000
 
 export interface RedirectHop {
@@ -79,7 +80,9 @@ interface CrawlState {
   origins: string[];
   pendingSeeds?: Seed[];
   /** The images found, with what the server says about each; null until asked. */
-  images?: Record<string, ImageAnswer | null>;
+  images?: ImageAnswers;
+  /** How often a call ran out of time while waiting for an image. */
+  imageTries?: Record<string, number>;
   /** What this crawl could not take in, in words, so that "complete" is not claimed for part of a site. */
   leftOut?: string[];
   /** Runs in a row that ended on the same sitemap or robots.txt without getting anywhere. */
@@ -87,10 +90,17 @@ interface CrawlState {
 }
 
 interface ImageAnswer {
-  status: number; // 0 = not known: blocked by robots.txt, off limits, or no answer
+  status: number; // 0 = not known
   kb?: number;
   html?: boolean; // a page instead of a picture
+  noAnswer?: true; // asked, but it did not answer in time; otherwise a status of 0 means we may not ask
 }
+export type ImageAnswers = Record<string, ImageAnswer | null>;
+
+/** Whether the server's answer settles if an image loads. A refusal (401, 403, 429) may be meant for crawlers only. */
+export const loadKnown = (a?: ImageAnswer | null): boolean => !!a && (a.status === 200 || a.status === 404 || a.status === 410 || a.status >= 500);
+/** Whether it settles how heavy the image is. */
+export const weightKnown = (a?: ImageAnswer | null): boolean => loadKnown(a) && (a!.status !== 200 || !!a!.html || a!.kb !== undefined);
 
 type Seed =
   | { kind: "robots"; origin: string }
@@ -279,34 +289,29 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, budge
 /** Pictures often live on another host. Ask there too, but never on this computer or its network. */
 function publicHost(url: string): boolean {
   const u = new URL(url);
-  return u.protocol === "https:" && u.hostname.includes(".") && !/^[\d.]+$|^\[|\.(local|localhost|internal|lan|home|arpa)$/i.test(u.hostname);
+  const host = u.hostname.replace(/\.$/, "");
+  // https only: a public name that points into the network then fails on its certificate.
+  return u.protocol === "https:" && host.includes(".") && !/^[\d.]+$|^\[|\.(local|localhost|internal|lan|home|arpa)$/i.test(host);
 }
 
-/** The status, type and size of an image, from the headers alone. */
-async function askImage(url: string, inSite: (u: string) => boolean, robots: RobotsMap, budget?: AbortSignal): Promise<ImageAnswer> {
+/** What answers for an address, a few redirects on. Every address on the way must be allowed before it is asked. */
+async function askFor(url: string, allowed: (u: string) => boolean | Promise<boolean>, budget?: AbortSignal): Promise<Response | null> {
   let current = url;
   for (let hop = 0; hop <= IMAGE_HOPS; hop++) {
-    if ((!inSite(current) && !publicHost(current)) || isDisallowed(current, robots)) break;
+    if (!(await allowed(current))) return null;
     const res = await fetch(current, { redirect: "manual", headers: { "User-Agent": UA }, signal: requestSignal(budget) });
-    await res.body?.cancel();
     const next = res.status >= 300 && res.status < 400 ? normalize(res.headers.get("location") ?? "", current) : null;
-    if (next) {
-      current = next;
-      continue;
-    }
-    const bytes = Number(res.headers.get("content-length"));
-    return {
-      status: res.status,
-      ...(bytes > 0 && { kb: Math.round(bytes / 1024) }),
-      ...(res.headers.get("content-type")?.includes("text/html") && { html: true }),
-    };
+    if (!next) return res;
+    await res.body?.cancel();
+    current = next;
   }
-  return { status: 0 };
+  return null;
 }
 
 /** Ask about the images not looked at yet, and note on each page which are broken or heavy. */
 async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<void> {
   const images = (state.images ??= {});
+  const tries = (state.imageTries ??= {});
   const pages = Object.values(cache);
   let left = false;
   for (const r of pages) {
@@ -319,11 +324,44 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
   const note = `Only the first ${MAX_IMAGES} images were checked.`;
   if (left && !state.leftOut?.includes(note)) (state.leftOut ??= []).push(note);
 
+  const mayGo = (url: string) => inSite(url) || publicHost(url);
+  const rules = new Map<string, Promise<void>>(); // one request for robots.txt, however many images wait for it
+  const readRules = async (origin: string, host: string) => {
+    const res = await askFor(origin + "/robots.txt", mayGo, budget).catch(() => null);
+    const text = res?.status === 200 ? await res.text().catch(() => "") : "";
+    const { disallow, allow } = parseRobots(text);
+    if (!budget?.aborted) state.robots[host] = { disallow, allow };
+  };
+  const allowed = async (url: string) => {
+    if (!mayGo(url)) return false;
+    const { host, origin } = new URL(url);
+    if (!state.robots[host]) {
+      if (!rules.has(host)) rules.set(host, readRules(origin, host));
+      await rules.get(host);
+      budget?.throwIfAborted();
+    }
+    return !isDisallowed(url, state.robots);
+  };
+  /** The status, type and size of an image, from the headers alone. */
+  const ask = async (url: string): Promise<ImageAnswer> => {
+    const res = await askFor(url, allowed, budget);
+    if (!res) return { status: 0 };
+    await res.body?.cancel();
+    const bytes = Number(res.headers.get("content-length"));
+    return {
+      status: res.status,
+      ...(bytes > 0 && { kb: Math.round(bytes / 1024) }),
+      ...(res.headers.get("content-type")?.includes("text/html") && { html: true }),
+    };
+  };
+
   const waiting = Object.keys(images).filter((url) => !images[url]);
   for (let i = 0; i < waiting.length && !budget?.aborted; i += CONCURRENCY) {
     await Promise.all(waiting.slice(i, i + CONCURRENCY).map(async (url) => {
-      const answer = await askImage(url, inSite, state.robots, budget).catch(() => ({ status: 0 }));
-      if (answer.status || !budget?.aborted) images[url] = answer; // cut off by the time limit: ask again next time
+      const answer = await ask(url).catch((): ImageAnswer => ({ status: 0, noAnswer: true }));
+      // Cut off by the time limit: ask again next time, but one slow server must not keep the crawl from finishing.
+      if (answer.noAnswer && budget?.aborted && (tries[url] = (tries[url] ?? 0) + 1) < IMAGE_TRIES) return;
+      images[url] = answer;
     }));
   }
 
@@ -380,7 +418,7 @@ function analyze(
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;
     rec.imagesNoAlt = sig.imagesNoAlt;
-    rec.images = sig.imageUrls.slice(0, 30);
+    rec.images = sig.imageUrls;
     rec.shareImage = sig.openGraph.image && normalize(sig.openGraph.image, fr.finalUrl);
     if (sig.platform) rec.platform = sig.platform;
     rec.canonical = sig.canonical;
@@ -414,7 +452,12 @@ export interface PreviousCrawl {
   crawledAt?: string;
   done: boolean;
   records: CrawlCache;
+  images?: ImageAnswers;
 }
+
+/** What the latest crawl learned about the images on its pages. */
+export const loadImageAnswers = (siteUrl: string): ImageAnswers | undefined =>
+  readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null)?.images;
 
 export function loadPreviousCrawl(siteUrl: string): PreviousCrawl | null {
   return readSiteJson<PreviousCrawl | null>(siteUrl, "crawl-previous.json", null);
@@ -425,7 +468,7 @@ function keepPrevious(siteUrl: string): void {
   const records = loadCrawl(siteUrl);
   const status = crawlStatus(siteUrl);
   if (Object.keys(records).length === 0 || (!status.done && loadPreviousCrawl(siteUrl)?.done)) return;
-  writeSiteJson(siteUrl, "crawl-previous.json", { ...status, records });
+  writeSiteJson(siteUrl, "crawl-previous.json", { ...status, records, images: loadImageAnswers(siteUrl) });
 }
 
 export interface CrawlProgress {
@@ -596,6 +639,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   const allRead = !state.pendingSeeds?.length && (state.frontier.length === 0 || capped);
   if (allRead) await checkImages(state, cache, inSite, budget);
   const imagesLeft = allRead ? Object.values(state.images ?? {}).filter((answer) => !answer).length : 0;
+  const silent = allRead ? Object.values(state.images ?? {}).filter((answer) => answer?.noAnswer).length : 0;
   state.done = allRead && !imagesLeft;
   state.lastRunAt = new Date().toISOString();
   if (opts.reset) keepPrevious(siteUrl);
@@ -627,7 +671,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       : capped
       ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
       : state.done
-      ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? [])].join(" ")
+      ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? []), ...(silent ? [`${silent} image${silent === 1 ? "" : "s"} did not answer in time, so nothing is known about ${silent === 1 ? "it" : "them"}.`] : [])].join(" ")
       : state.stalled
       ? `No progress: ${seedUrl(state.pendingSeeds![0])} takes longer to load than this call allows. Call crawl_site again with a larger timeBudgetSeconds (up to 50).`
       : `${budget?.aborted ? "Time limit reached. " : ""}Progress saved. Call crawl_site again to continue: ` +

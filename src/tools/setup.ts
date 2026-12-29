@@ -3,7 +3,7 @@ import { oneHost, siteDomainName } from "../util/web.js";
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { setupEnabled } from "../auth.js";
-import { listProperties, gaErrorMessage } from "../ga.js";
+import { listProperties, gaErrorMessage, measures } from "../ga.js";
 import {
   listGaAccounts,
   createGa4Property,
@@ -37,7 +37,6 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        const domain = siteDomain(resolved);
         const gaps: string[] = [];
 
         // GSC ownership: present in list_sites => owned/verified.
@@ -54,7 +53,7 @@ export const register: ToolModule = (server, ctx) => {
         let gaConnected = true;
         try {
           const props = await listProperties();
-          const hit = props.find((p) => p.urls.some((u) => siteDomain(u) === domain || siteDomain(u).endsWith("." + domain)));
+          const hit = props.find((p) => measures(p, resolved));
           if (hit) ga4 = { propertyId: hit.propertyId, displayName: hit.displayName };
         } catch (e) {
           gaConnected = false;

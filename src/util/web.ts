@@ -23,6 +23,14 @@ export async function fetchText(url: string, userAgent: string, budget?: AbortSi
   return res.text();
 }
 
+/** A host name as it stands in URLs: "Bücher.de" is "xn--bcher-kva.de". "" when it is not one. */
+export function urlHost(input: string): string {
+  const address = "https://" + input.trim().replace(/^https?:\/\//i, "");
+  return URL.canParse(address) ? new URL(address).host : "";
+}
+
+export const cleanHost = (input: string): string => urlHost(input).replace(/^www\./, "");
+
 /**
  * "host:example.com" is one site on its own: that host with and without www, and none of its other subdomains. Search
  * Console has no such property, so its numbers are read from the property that contains it (see gsc.ts).

@@ -68,8 +68,10 @@ test("a real property gets no extra filter", async () => {
 test("the closest property is used, and a missing one is named", async () => {
   account(["sc-domain:deep.test", "sc-domain:blog.deep.test"]);
   assert.equal(await propertyFor("host:en.blog.deep.test"), "sc-domain:blog.deep.test");
-  account(["https://www.prefix.test/"]);
-  assert.equal(await propertyFor("host:prefix.test"), "https://www.prefix.test/");
+  account(["https://prefix.test/", "https://www.prefix.test/"]);
+  await assert.rejects(propertyFor("host:prefix.test"), /needs a domain property.*https:\/\/prefix\.test\/ and https:\/\/www\.prefix\.test\//);
+  account(["sc-domain:www.narrow.test"]);
+  await assert.rejects(propertyFor("host:narrow.test"), /No Search Console property/, "a property of www alone lacks the bare address");
   account(["sc-domain:eep.test"]);
   await assert.rejects(propertyFor("host:other-deep.test"), /No Search Console property of this account contains other-deep\.test/);
 });

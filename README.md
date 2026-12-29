@@ -210,7 +210,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 | Clients | `client_report`, `client_profile`, `work_log` |
 | The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates` |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
-| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`), `ga_list_properties`, `ga_measurement_id` |
+| Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id` |
 | Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
 | Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
@@ -259,6 +259,8 @@ the baseline also holds how many pages each check affects, such as pages without
 `host:example.com` and every tool that takes a site covers only that one, with and without www: its own crawl, coverage,
 search numbers and baselines. `host:shop.example.com` does the same for a shop. When a result does mix several sites, it
 says so and names them. The daily limit on index checks is Google's, per property, so the sites of one domain share it.
+The Google numbers need a domain property (`sc-domain:`) in your Search Console; the crawl needs nothing. Google adds up
+one site of a domain page by page, so its impressions can differ a little from the totals of the whole property.
 
 ---
 

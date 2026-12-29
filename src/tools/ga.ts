@@ -8,8 +8,10 @@ import {
   listMeasurementIds,
   matchProperty,
   noProperty,
+  streamFor,
 } from "../ga.js";
 import { gtagSnippet } from "../provision.js";
+import { cleanHost } from "../util/web.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 const gaFail = (e: unknown) => fail(new Error(gaErrorMessage(e)));
@@ -51,12 +53,15 @@ export const register: ToolModule = (server, ctx) => {
         metrics: z.array(z.string()).optional().describe("GA4 metric names. Required unless a preset is set."),
         dimensions: z.array(z.string()).optional().describe("GA4 dimension names, e.g. ['date','pagePath']."),
         orderByMetricDesc: z.string().optional().describe("Sort by this metric, descending."),
+        host: z.string().optional().describe("Count only visits to this host, with and without www, e.g. 'example.com'. For a property that measures several subdomains."),
         days: z.number().int().min(1).max(365).optional().describe("Lookback window. Default 28."),
         limit: z.number().int().min(1).max(1000).optional().describe("Rows. Default 100."),
       },
     },
-    async ({ propertyId, preset, metrics, dimensions, orderByMetricDesc, days, limit }) => {
+    async ({ propertyId, preset, metrics, dimensions, orderByMetricDesc, host: site, days, limit }) => {
       try {
+        const host = site && cleanHost(site.replace(/^(host|sc-domain):/i, ""));
+        if (site && !host) return fail(new Error(`"${site}" is not a host. Write it as example.com.`));
         if (preset === "traffic") {
           dimensions ??= ["sessionDefaultChannelGroup"];
           metrics ??= ["sessions", "totalUsers", "screenPageViews", "engagementRate"];
@@ -76,6 +81,7 @@ export const register: ToolModule = (server, ctx) => {
             limit: limit ?? 50,
             orderByMetricDesc: orderByMetricDesc ?? "sessions",
             sourceMatches: AI_ASSISTANTS,
+            host,
           });
           return ok({
             ...report,
@@ -85,7 +91,7 @@ export const register: ToolModule = (server, ctx) => {
           });
         }
         if (!metrics?.length) return fail(new Error("Provide `metrics` (or a `preset`)."));
-        return ok(await runReport(propertyId, { days, dimensions, metrics, limit, orderByMetricDesc }));
+        return ok(await runReport(propertyId, { days, dimensions, metrics, limit, orderByMetricDesc, host }));
       } catch (e) {
         return gaFail(e);
       }
@@ -113,8 +119,9 @@ export const register: ToolModule = (server, ctx) => {
       try {
         let resolvedPropertyId = propertyId;
         let displayName: string | undefined;
+        let site = siteUrl && ctx.resolveSite(siteUrl).siteUrl;
         if (!resolvedPropertyId) {
-          const { siteUrl: site } = ctx.resolveSite(siteUrl);
+          site ??= ctx.resolveSite().siteUrl;
           const { property: prop, candidates } = await matchProperty(site);
           if (!prop) {
             return ok({
@@ -139,7 +146,7 @@ export const register: ToolModule = (server, ctx) => {
               "in GA Admin → Data Streams, or use create_ga4_property to provision one.",
           });
         }
-        const primary = streams[0].measurementId;
+        const primary = streamFor(streams, site).measurementId;
         return ok({
           propertyId: resolvedPropertyId,
           displayName,
@@ -148,7 +155,7 @@ export const register: ToolModule = (server, ctx) => {
           gtagSnippet: gtagSnippet(primary),
           hint:
             streams.length > 1
-              ? `Multiple web streams found; using ${primary}. Install the gtag snippet in the site <head>/layout.`
+              ? `This property has several web streams; check that ${primary} is the one for this site. Install the gtag snippet in the site <head>/layout.`
               : "Install the gtag snippet in the site <head>/layout (consent-gated if you use a consent banner).",
         });
       } catch (e) {

@@ -6,8 +6,6 @@ import {
   loadSnapshot,
   diffSnapshots,
 } from "../snapshot.js";
-import { loadCoverage } from "../coverage.js";
-import { sitesOn } from "../util/web.js";
 import { updateCaveat } from "../ranking.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
@@ -33,10 +31,10 @@ export const register: ToolModule = (server, ctx) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const { key, snapshot } = await captureSnapshot(resolved);
+        const { pageIds: _, ...pageChecks } = snapshot.pageChecks ?? { pageIds: "" }; // thousands of codes nobody reads
         return ok({
           saved: key,
-          snapshot,
-          ...sitesOn(resolved, Object.keys(loadCoverage(resolved))),
+          snapshot: { ...snapshot, ...(snapshot.pageChecks && { pageChecks }) },
           ...(!snapshot.pageChecks && { missing: "No crawl yet, so the page checks (titles, canonicals, broken links) are not in this snapshot. Run crawl_site until done, then snapshot_baseline again, before changing anything." }),
           hint: "Baseline saved. Make your fixes, then run snapshot_baseline again and progress_report to see the delta.",
         });

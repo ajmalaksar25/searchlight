@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { cleanHost } from "./util/web.js";
 
 /**
  * Read an env var by suffix, preferring the new SEARCHLIGHT_ prefix and falling
@@ -87,7 +88,8 @@ export function saveConfig(cfg: ConfigFile): void {
 
 /** The persisted default site: config.json wins, else the GSC_DEFAULT_SITE env var. */
 export function defaultSite(cfg = loadConfig()): string | undefined {
-  return cfg.defaultSite || env("DEFAULT_SITE") || undefined;
+  const site = cfg.defaultSite || env("DEFAULT_SITE") || undefined;
+  return site && /^host:/i.test(site) ? normalizeSite(site) : site;
 }
 
 /**
@@ -97,7 +99,11 @@ export function defaultSite(cfg = loadConfig()): string | undefined {
 export function normalizeSite(input: string): string {
   const site = input.trim();
   if (/^sc-domain:/i.test(site)) return site.toLowerCase();
-  if (/^host:/i.test(site)) return "host:" + site.toLowerCase().replace(/^host:\s*(https?:\/\/)?(www\.)?/, "").replace(/[/?#].*$/, "");
+  if (/^host:/i.test(site)) {
+    const host = cleanHost(site.slice("host:".length));
+    if (!host) throw new Error(`"${site}" is not a site. Write it as host:example.com.`);
+    return "host:" + host;
+  }
   if (/^https?:\/\//i.test(site)) return URL.canParse(site) ? new URL(site).href : site;
   if (/^[^\s:/]+\.[^\s:/]+\/?$/.test(site)) return `sc-domain:${site.toLowerCase().replace(/^www\.|\/$/g, "")}`;
   if (/^[^\s:/]+\.[^\s:/]+\//.test(site)) return normalizeSite(`https://${site}`);

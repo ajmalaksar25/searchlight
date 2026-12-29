@@ -1,4 +1,4 @@
-import { propertyFor, submittedSitemaps } from "../gsc.js";
+import { assertOnSite, propertyFor, submittedSitemaps } from "../gsc.js";
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { writeEnabled } from "../auth.js";
@@ -25,6 +25,7 @@ export const register: ToolModule = (server, ctx) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         if (feedpath) {
+          assertOnSite(resolved, feedpath);
           const gsc = await ctx.gsc();
           const one = await gsc.sitemaps.get({ siteUrl: await propertyFor(resolved), feedpath });
           return ok(one.data);
@@ -53,6 +54,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, feedpath }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
+        assertOnSite(resolved, feedpath);
         const gsc = await ctx.gsc();
         await gsc.sitemaps.submit({ siteUrl: await propertyFor(resolved), feedpath });
         return ok({ submitted: feedpath, siteUrl: resolved });
@@ -75,6 +77,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, feedpath }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
+        assertOnSite(resolved, feedpath);
         const gsc = await ctx.gsc();
         await gsc.sitemaps.delete({ siteUrl: await propertyFor(resolved), feedpath });
         return ok({ deleted: feedpath, siteUrl: resolved });

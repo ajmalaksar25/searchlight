@@ -1,4 +1,4 @@
-import { siteDomainName } from "./util/web.js";
+import { oneHost, siteDomainName } from "./util/web.js";
 import type { analyticsadmin_v1beta } from "@googleapis/analyticsadmin";
 import type { analyticsdata_v1beta } from "@googleapis/analyticsdata";
 import { getAuthClient, usesSharedClient, OWN_CLIENT_FOR_ANALYTICS } from "./auth.js";
@@ -112,6 +112,17 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
   return out;
 }
 
+/** The stream that belongs to a site, when its address says so; otherwise the first. */
+export function streamFor(streams: MeasurementStream[], siteUrl?: string): MeasurementStream {
+  return (siteUrl && streams.find((s) => URL.canParse(s.defaultUri) && hostOf(s.defaultUri) === hostOf(siteUrl))) || streams[0];
+}
+
+/** Whether a property measures a site. A domain takes in its subdomains; one host does not. */
+export function measures(property: GaProperty, siteUrl: string): boolean {
+  const host = hostOf(siteUrl);
+  return property.urls.some((u) => hostOf(u) === host || (!oneHost(siteUrl) && hostOf(u).endsWith("." + host)));
+}
+
 /**
  * The GA4 property of a site, by the address of its web streams (www or not). One host can hold several clients
  * (example.com/a/ and example.com/b/), so a property is only picked when it is the one that fits: `property` is null
@@ -154,7 +165,7 @@ export const AI_ASSISTANTS =
 /** Run a GA4 report and flatten rows to plain objects keyed by dimension/metric name. */
 export async function runReport(
   propertyId: string,
-  opts: { days?: number; range?: { startDate: string; endDate: string }; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string }
+  opts: { days?: number; range?: { startDate: string; endDate: string }; dimensions?: string[]; metrics: string[]; limit?: number; orderByMetricDesc?: string; sourceMatches?: string; host?: string | null }
 ): Promise<{
   rows: GaReportRow[];
   totals: GaReportRow;
@@ -172,11 +183,11 @@ export async function runReport(
     limit: String(opts.limit ?? 100),
     metricAggregations: ["TOTAL"],
   };
-  if (opts.sourceMatches) {
-    body.dimensionFilter = {
-      filter: { fieldName: "sessionSource", stringFilter: { matchType: "PARTIAL_REGEXP", value: opts.sourceMatches } },
-    };
-  }
+  const filters: analyticsdata_v1beta.Schema$FilterExpression[] = [];
+  if (opts.sourceMatches) filters.push({ filter: { fieldName: "sessionSource", stringFilter: { matchType: "PARTIAL_REGEXP", value: opts.sourceMatches } } });
+  // One property often counts several subdomains.
+  if (opts.host) filters.push({ filter: { fieldName: "hostName", inListFilter: { values: [opts.host, "www." + opts.host] } } });
+  if (filters.length) body.dimensionFilter = filters.length === 1 ? filters[0] : { andGroup: { expressions: filters } };
   if (opts.orderByMetricDesc) {
     body.orderBys = [{ metric: { metricName: opts.orderByMetricDesc }, desc: true }];
   }

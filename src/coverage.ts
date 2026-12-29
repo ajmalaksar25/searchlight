@@ -1,4 +1,4 @@
-import { gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
+import { assertOnSite, gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
 import { readSiteJson, writeSiteJson, quotaUsedToday, addQuota } from "./cache.js";
 import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
 
@@ -94,6 +94,19 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
   }
 
   return [...set].filter(boundaryFor(siteUrl));
+}
+
+/** Google's full answer about one URL, counted against the daily quota of its property like every other inspection. */
+export async function inspectUrl(siteUrl: string, inspectionUrl: string, languageCode = "en-US") {
+  assertOnSite(siteUrl, inspectionUrl);
+  const property = await propertyFor(siteUrl);
+  if (quotaUsedToday(property) >= URL_INSPECTION_DAILY_QUOTA) {
+    throw new Error(`Google allows ${URL_INSPECTION_DAILY_QUOTA} inspections a day for ${property}, and today's are used. Try again tomorrow.`);
+  }
+  const gsc = await gscClient();
+  addQuota(property, 1);
+  const res = await gsc.urlInspection.index.inspect({ requestBody: { siteUrl: property, inspectionUrl, languageCode } });
+  return res.data.inspectionResult ?? {};
 }
 
 async function inspectOne(siteUrl: string, url: string): Promise<InspectionRecord> {

@@ -7,6 +7,7 @@ import { siteAudit } from "./siteaudit.js";
 import { siteTrafficScope, type ExcludedHost } from "./traffic.js";
 import { brandTerms, isBrand, loadProfile, workDuring, type WorkEntry } from "./clients.js";
 import type { Finding } from "./diagnose.js";
+import { oneHost } from "./util/web.js";
 
 /**
  * The numbers behind the report a marketer sends to a client. Every part can be missing (no Analytics, no AI data, no
@@ -166,11 +167,12 @@ export async function collectReport(
       id = property.propertyId;
       analytics = { propertyId: id, name: property.displayName };
     }
+    const host = oneHost(siteUrl);
     const read = async (range: Window) => {
       const [channels, assistants, events] = await Promise.all([
-        runReport(id, { range, dimensions: ["sessionDefaultChannelGroup"], metrics: ["sessions"] }),
-        runReport(id, { range, metrics: ["sessions"], sourceMatches: AI_ASSISTANTS }),
-        runReport(id, { range, dimensions: ["eventName", "sessionDefaultChannelGroup"], metrics: ["keyEvents"], limit: 1000 }),
+        runReport(id, { range, host, dimensions: ["sessionDefaultChannelGroup"], metrics: ["sessions"] }),
+        runReport(id, { range, host, metrics: ["sessions"], sourceMatches: AI_ASSISTANTS }),
+        runReport(id, { range, host, dimensions: ["eventName", "sessionDefaultChannelGroup"], metrics: ["keyEvents"], limit: 1000 }),
       ]);
       const count = (r: { sessions?: string | number } | undefined) => Number(r?.sessions ?? 0);
       return {
