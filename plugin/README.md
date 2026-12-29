@@ -34,3 +34,11 @@ addresses go to IndexNow. What Claude reads to answer you is handled by Anthropi
 ## Help
 
 [Report a problem](https://github.com/ajmalaksar25/searchlight/issues). The code is open, under the MIT licence.
+
+## Install
+
+In Claude Code 2.1.275 or later:
+
+```
+/plugin install searchlight --marketplace ajmalaksar25/searchlight
+```
