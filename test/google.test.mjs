@@ -115,6 +115,71 @@ test("diagnose_site finds the sitemap named in robots.txt and checks the pages b
   assert.deepEqual(found, ["reconcile:sitemap-robots"]);
 });
 
+const signInHost = (site, clicks) => {
+  const old = "2020-01-01T00:00:00Z";
+  const page = (url, extra) => [url, { url, status: 200, finalUrl: url, redirectChain: [], internalLinks: [], ...extra }];
+  globalThis.fetch = async () => new Response("", { status: 404 });
+  writeSiteJson(site, "crawl.json", Object.fromEntries([
+    page("https://shop.test/", { noindex: false }),
+    page("https://login.shop.test/in", { noindex: true }),
+  ]));
+  const seen = (url) => [url, { url, verdict: "PASS", coverageState: "Submitted and indexed", inspectedAt: old }];
+  writeSiteJson(site, "coverage.json", Object.fromEntries([seen("https://shop.test/"), seen("https://login.shop.test/in")]));
+  const totals = [];
+  fake.state.api = (url, body) => {
+    if (!isQuery(url)) return {};
+    if (body.dimensions?.[0] === "page")
+      return { rows: [{ keys: ["https://login.shop.test/in"], clicks, impressions: 900 }] };
+    totals.push(JSON.stringify(body.dimensionFilterGroups ?? null));
+    return { rows: [{ keys: ["q"], clicks: 1, impressions: 50 }] };
+  };
+  return totals;
+};
+
+test("diagnose_site keeps a sign-in subdomain nobody clicks out of the counts and the traffic", async () => {
+  const totals = signInHost("sc-domain:shop.test", 0);
+  const d = await diagnoseSite("sc-domain:shop.test");
+  const all = Object.values(d.triage).flat();
+  assert.equal(all.find((f) => f.id === "coverage:Submitted and indexed").count, 1);
+  assert.match(all.find((f) => f.id === "host:left-out:login.shop.test").title, /900 impressions/);
+  assert.ok(!all.some((f) => f.id === "reconcile:indexed-broken"));
+  assert.ok(totals.length > 0 && totals.every((f) => f.includes("notContains") && f.includes("://login.shop.test/")));
+});
+
+test("diagnose_site still reports a noindex subdomain that people do click", async () => {
+  signInHost("sc-domain:shop.test", 3);
+  const all = Object.values((await diagnoseSite("sc-domain:shop.test")).triage).flat();
+  assert.equal(all.find((f) => f.id === "coverage:Submitted and indexed").count, 2);
+  assert.ok(all.some((f) => f.id === "reconcile:indexed-broken"));
+  assert.ok(!all.some((f) => f.id.startsWith("host:left-out")));
+});
+
+test("refresh_coverage inspects old answers again, also for pages that left the sitemap", async () => {
+  const site = "sc-domain:aged.test";
+  const at = (daysOld) => new Date(Date.now() - daysOld * 86400000).toISOString();
+  const url = (name) => `https://aged.test/${name}`;
+  const reset = () => {
+    writeSiteJson(site, "meta.json", { lastCandidateRefresh: at(0) });
+    writeSiteJson(site, "candidates.json", [url("new"), url("fresh")]);
+    writeSiteJson(site, "coverage.json", Object.fromEntries(
+      [["fresh", 2], ["gone", 45]].map(([n, d]) => [url(n), { url: url(n), verdict: "PASS", coverageState: "x", inspectedAt: at(d) }])
+    ));
+  };
+  const inspected = [];
+  fake.state.api = (_url, body) => {
+    if (body?.inspectionUrl) inspected.push(body.inspectionUrl);
+    return { inspectionResult: { indexStatusResult: { verdict: "NEUTRAL", coverageState: "Page with redirect" } } };
+  };
+  reset();
+  await call("refresh_coverage", { siteUrl: site });
+  assert.deepEqual(inspected.splice(0).sort(), [url("gone"), url("new")]);
+  reset();
+  await call("refresh_coverage", { siteUrl: site, maxAgeDays: 0 });
+  assert.deepEqual(inspected.splice(0).sort(), [url("fresh"), url("gone"), url("new")]);
+  await call("refresh_coverage", { siteUrl: site, maxAgeDays: 0 });
+  assert.deepEqual(inspected, []);
+});
+
 test("refresh_coverage reports a property it cannot read instead of 'up to date'", async () => {
   fake.state.api = () => {
     throw new Error("User does not have sufficient permission for site");

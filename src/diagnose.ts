@@ -1,6 +1,14 @@
-import { gscClient, runSearchAnalytics, lastDays, rowsToObjects, type AnalyticsRow } from "./gsc.js";
+import {
+  gscClient,
+  runSearchAnalytics,
+  allSearchRows,
+  lastDays,
+  rowsToObjects,
+  type AnalyticsRow,
+  type SearchAnalyticsArgs,
+} from "./gsc.js";
 import { loadCoverage, bucketCoverage } from "./coverage.js";
-import { addSitemap, loadCrawl, parseRobots } from "./crawl.js";
+import { addSitemap, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
 import { FETCH_TIMEOUT_MS, normKey, robotsBlocks, parseRobotsGroups } from "./util/web.js";
 import { pagespeedApiKey } from "./keys.js";
 
@@ -71,6 +79,11 @@ const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: str
     severity: "warning",
     why: "Google knows the page exists but hasn't bothered to crawl it yet — often a quality or crawl-budget signal.",
     whatToDo: "Strengthen internal links and content quality; request indexing for the important ones.",
+  },
+  "Page indexed without content": {
+    severity: "warning",
+    why: "Google lists the address but could not read anything on it, so it can only guess what the page is about. Usually the server blocks Google, or the page is empty until its scripts run.",
+    whatToDo: "Open the page in Search Console's live test to see what Google sees, then send the text in the HTML itself.",
   },
   "Page with redirect": {
     severity: "info",
@@ -155,37 +168,50 @@ function candidateHosts(siteUrl: string): string[] {
   }
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Subdomains of a domain property that are not part of the site people search for: every page we read there says
+ * noindex, no sitemap lists them, and nobody clicked them in 28 days. All three must hold, so a real section that
+ * was hidden by mistake is still reported.
+ */
+async function hostsLeftOut(
+  siteUrl: string,
+  crawled: CrawlRecord[],
+  sitemapPages: Set<string>
+): Promise<Map<string, { impressions: number }>> {
+  const hidden = new Map<string, { impressions: number }>();
+  if (!siteUrl.startsWith("sc-domain:")) return hidden;
+  const read = crawled.filter((r) => r.status === 200);
+  const open = new Set(read.filter((r) => !r.noindex).map((r) => hostOf(r.url)));
+  const own = new Set([...candidateHosts(siteUrl), ...[...sitemapPages].map(hostOf)]);
+  for (const { url } of read) {
+    const host = hostOf(url);
+    if (!own.has(host) && !open.has(host)) hidden.set(host, { impressions: 0 });
+  }
+  if (hidden.size === 0) return hidden;
+  try {
+    for (const row of await allSearchRows({ siteUrl, ...lastDays(28), dimensions: ["page"] })) {
+      const host = hostOf(row.keys?.[0] ?? "");
+      const seen = hidden.get(host);
+      if (!seen) continue;
+      if (row.clicks) hidden.delete(host);
+      else seen.impressions += row.impressions ?? 0;
+    }
+  } catch {
+    hidden.clear(); // without traffic we can't say that nobody uses it
+  }
+  return hidden;
+}
+
 export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   const findings: Finding[] = [];
-
-  // --- coverage findings (from cache) ---
-  const cov = loadCoverage(siteUrl);
-  const { totals, buckets } = bucketCoverage(cov);
-  for (const b of buckets) {
-    const map = STATE_MAP[b.state] ?? {
-      severity: "info" as Severity,
-      why: "Google reports this status for these URLs.",
-      whatToDo: "Inspect a sample URL for details.",
-    };
-    findings.push({
-      id: `coverage:${b.state}`,
-      severity: map.severity,
-      title: `${b.count} ${b.count === 1 ? "page" : "pages"}: ${b.state}`,
-      why: map.why,
-      whatToDo: map.whatToDo,
-      count: b.count,
-      sampleUrls: b.sampleUrls,
-    });
-  }
-  if (totals.totalInspected === 0) {
-    findings.push({
-      id: "coverage:empty",
-      severity: "info",
-      title: "Coverage not gathered yet",
-      why: "We haven't inspected your pages yet, so we can't tell which are indexed.",
-      whatToDo: "Run refresh_coverage (or 'refresh coverage for this site').",
-    });
-  }
 
   // --- live checks: sitemap + robots reachability ---
   const hosts = candidateHosts(siteUrl);
@@ -259,10 +285,57 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   // crawl_site hasn't run, so diagnose_site is unchanged without a crawl.
   const crawl = loadCrawl(siteUrl);
   const crawlRecs = Object.values(crawl);
+  const sitemapPages = new Set<string>();
+  if (crawlRecs.length > 0) for (const u of readableSitemaps) await addSitemap(u, sitemapPages, () => true);
+  const left = await hostsLeftOut(siteUrl, crawlRecs, sitemapPages);
+  // --- coverage findings (from cache) ---
+  const allCoverage = loadCoverage(siteUrl);
+  const cov = Object.fromEntries(Object.entries(allCoverage).filter(([url]) => !left.has(hostOf(url))));
+  const { totals, buckets } = bucketCoverage(cov);
+  for (const b of buckets) {
+    const map = STATE_MAP[b.state] ?? {
+      severity: "info" as Severity,
+      why: "Google reports this status for these URLs.",
+      whatToDo: "Inspect a sample URL for details.",
+    };
+    findings.push({
+      id: `coverage:${b.state}`,
+      severity: map.severity,
+      title: `${b.count} ${b.count === 1 ? "page" : "pages"}: ${b.state}`,
+      why: map.why,
+      whatToDo: map.whatToDo,
+      count: b.count,
+      sampleUrls: b.sampleUrls,
+    });
+  }
+  if (totals.totalInspected === 0) {
+    findings.push({
+      id: "coverage:empty",
+      severity: "info",
+      title: "Coverage not gathered yet",
+      why: "We haven't inspected your pages yet, so we can't tell which are indexed.",
+      whatToDo: "Run refresh_coverage (or 'refresh coverage for this site').",
+    });
+  }
+  for (const [host, seen] of left) {
+    const stillIndexed = Object.values(allCoverage).filter((c) => c.verdict === "PASS" && hostOf(c.url) === host);
+    findings.push({
+      id: `host:left-out:${host}`,
+      severity: "info",
+      title: `${host} is counted separately (${seen.impressions} impressions, 0 clicks in 28 days)`,
+      why:
+        "Every page we read on this subdomain asks Google to leave it out, it is in no sitemap, and nobody clicked it in search. That is normal for a login or app address, so it does not count in the numbers above." +
+        (stillIndexed.length ? " Google still lists it, and drops it after its next visits." : ""),
+      whatToDo:
+        "Nothing, if it is a login or app address. If people should find it in search, remove its noindex and add it to a sitemap." +
+        (stillIndexed.length ? " To take it out of Google sooner, use the Removals tool in Search Console." : ""),
+      count: stillIndexed.length,
+      sampleUrls: stillIndexed.slice(0, 10).map((c) => c.url),
+    });
+  }
+
   if (crawlRecs.length > 0) {
     const byKey = new Map(crawlRecs.map((r) => [normKey(r.url), r]));
-    const sitemapPages = new Set<string>();
-    for (const u of readableSitemaps) await addSitemap(u, sitemapPages, () => true);
     const uniqSitemap = [...sitemapPages];
     const blockedByRobots = (url: string): boolean => {
       let host: string, path: string;
@@ -408,14 +481,22 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   let clicks: number | null = null;
   let impressions: number | null = null;
   let topQueries: string[] = [];
+  const window: SearchAnalyticsArgs = {
+    siteUrl,
+    ...lastDays(28),
+    dimensionFilters: [...left.keys()].map((host) => ({
+      dimension: "page",
+      operator: "notContains",
+      expression: `://${host}/`,
+    })),
+  };
   try {
-    const tot = await runSearchAnalytics({ siteUrl, ...lastDays(28), rowLimit: 1 });
+    const tot = await runSearchAnalytics({ ...window, rowLimit: 1 });
     const t = tot.rows?.[0];
     clicks = t?.clicks ?? 0;
     impressions = t?.impressions ?? 0;
     const q = await runSearchAnalytics({
-      siteUrl,
-      ...lastDays(28),
+      ...window,
       dimensions: ["query"],
       rowLimit: 5,
     });
@@ -465,7 +546,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
   const critical = findings.filter((f) => f.severity === "critical");
   const headline =
     critical.length > 0
-      ? `${critical.length} critical issue${critical.length > 1 ? "s" : ""} are blocking your pages from Google — fix these first.`
+      ? `${critical.length} critical issue${critical.length > 1 ? "s are" : " is"} blocking your pages from Google — fix ${critical.length > 1 ? "these" : "this"} first.`
       : totals.indexed === 0 && totals.totalInspected > 0
         ? "None of your inspected pages are indexed yet — let's get them discovered."
         : `${totals.indexed} of ${totals.totalInspected} inspected pages are indexed.`;
