@@ -8,6 +8,7 @@ import {
   pagesInBucket,
   URL_INSPECTION_DAILY_QUOTA,
 } from "../coverage.js";
+import { propertyFor } from "../gsc.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 export const register: ToolModule = (server, ctx) => {
@@ -58,7 +59,7 @@ export const register: ToolModule = (server, ctx) => {
           cache: {
             candidatesRefreshedAt: meta.lastCandidateRefresh ?? null,
             lastInspectRefresh: meta.lastInspectRefresh ?? null,
-            quotaUsedToday: quotaUsedToday(resolved),
+            quotaUsedToday: quotaUsedToday(await propertyFor(resolved).catch(() => resolved)),
             quotaPerDay: URL_INSPECTION_DAILY_QUOTA,
           },
           note:

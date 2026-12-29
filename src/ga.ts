@@ -1,3 +1,4 @@
+import { siteDomainName } from "./util/web.js";
 import type { analyticsadmin_v1beta } from "@googleapis/analyticsadmin";
 import type { analyticsdata_v1beta } from "@googleapis/analyticsdata";
 import { getAuthClient, usesSharedClient, OWN_CLIENT_FOR_ANALYTICS } from "./auth.js";
@@ -77,7 +78,8 @@ export async function listProperties(): Promise<GaProperty[]> {
 
 /** Bare host for matching: strip scheme, path, and a leading www. */
 function hostOf(siteUrl: string): string {
-  if (siteUrl.startsWith("sc-domain:")) return siteUrl.slice("sc-domain:".length).replace(/^www\./, "");
+  const domain = siteDomainName(siteUrl);
+  if (domain) return domain.replace(/^www\./, "");
   try {
     return new URL(siteUrl).host.replace(/^www\./, "");
   } catch {
@@ -118,7 +120,7 @@ export async function listMeasurementIds(propertyId: string): Promise<Measuremen
 export async function matchProperty(siteUrl: string): Promise<{ property: GaProperty | null; candidates: GaProperty[] }> {
   const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname.replace(/\/+$/, "") : "");
   const host = hostOf(siteUrl);
-  const path = siteUrl.startsWith("sc-domain:") ? "" : pathOf(siteUrl);
+  const path = siteDomainName(siteUrl) ? "" : pathOf(siteUrl);
   const onHost = (await listProperties())
     .map((p) => ({ p, paths: p.urls.filter((u) => URL.canParse(u) && hostOf(u) === host).map(pathOf) }))
     .filter((m) => m.paths.length);

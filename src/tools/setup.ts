@@ -1,3 +1,5 @@
+import { propertyFor, submittedSitemaps } from "../gsc.js";
+import { oneHost, siteDomainName } from "../util/web.js";
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { setupEnabled } from "../auth.js";
@@ -11,16 +13,12 @@ import {
 import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
 
 function siteToHttps(siteUrl: string): string {
-  if (siteUrl.startsWith("sc-domain:")) return `https://${siteUrl.slice("sc-domain:".length)}/`;
-  return siteUrl;
+  const domain = siteDomainName(siteUrl);
+  return domain ? `https://${domain}/` : siteUrl;
 }
 
 function siteDomain(siteUrl: string): string {
-  const host = siteUrl.startsWith("sc-domain:")
-    ? siteUrl.slice("sc-domain:".length)
-    : URL.canParse(siteUrl)
-      ? new URL(siteUrl).host
-      : siteUrl;
+  const host = siteDomainName(siteUrl) ?? (URL.canParse(siteUrl) ? new URL(siteUrl).host : siteUrl);
   return host.toLowerCase().replace(/^www\./, "");
 }
 
@@ -45,8 +43,9 @@ export const register: ToolModule = (server, ctx) => {
         // GSC ownership: present in list_sites => owned/verified.
         const gsc = await ctx.gsc();
         const sites = await gsc.sites.list();
+        const property = await propertyFor(resolved).catch(() => resolved);
         const gscVerified = (sites.data.siteEntry ?? []).some(
-          (s) => s.siteUrl === resolved && s.permissionLevel !== "siteUnverifiedUser"
+          (s) => s.siteUrl === property && s.permissionLevel !== "siteUnverifiedUser"
         );
         if (!gscVerified) gaps.push("Site not verified in Search Console — add + verify it.");
 
@@ -67,8 +66,7 @@ export const register: ToolModule = (server, ctx) => {
         // Sitemap submitted?
         let sitemapSubmitted = false;
         try {
-          const sm = await gsc.sitemaps.list({ siteUrl: resolved });
-          sitemapSubmitted = (sm.data.sitemap ?? []).length > 0;
+          sitemapSubmitted = (await submittedSitemaps(resolved)).length > 0;
         } catch {
           /* ignore */
         }
@@ -148,7 +146,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await getVerificationToken(resolved, method));
+        return ok(await getVerificationToken(oneHost(resolved) ? siteToHttps(resolved) : resolved, method));
       } catch (e) {
         return fail(e);
       }
@@ -168,7 +166,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, method }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok(await verifySite(resolved, method));
+        return ok(await verifySite(oneHost(resolved) ? siteToHttps(resolved) : resolved, method));
       } catch (e) {
         return fail(e);
       }

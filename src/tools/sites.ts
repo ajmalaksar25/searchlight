@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
-import { latestFinalDay, runSearchAnalytics } from "../gsc.js";
+import { latestFinalDay, propertyFor, runSearchAnalytics } from "../gsc.js";
 import { reportWindows, type Pair } from "../clientreport.js";
 import { loadProfile, workDuring } from "../clients.js";
 import { updateCaveat } from "../ranking.js";
@@ -188,7 +188,7 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, report }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        return ok({ siteUrl: resolved, report, url: buildDeepLink(resolved, report) });
+        return ok({ siteUrl: resolved, report, url: buildDeepLink(await propertyFor(resolved), report) });
       } catch (e) {
         return fail(e);
       }

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { siteDir } from "./config.js";
+import { crawlStatus } from "./crawl.js";
+import { siteAudit } from "./siteaudit.js";
 import { diagnoseSite, type Diagnosis, type Severity } from "./diagnose.js";
 
 /**
@@ -22,6 +24,14 @@ export interface SnapshotFinding {
   count?: number;
 }
 
+/** What the latest crawl found on the pages themselves: how many each site_audit rule affects. */
+export interface PageChecks {
+  crawledAt?: string;
+  done: boolean;
+  pages: number;
+  affected: Record<string, number>;
+}
+
 export interface Snapshot {
   siteUrl: string;
   date: string; // UTC YYYY-MM-DD, the first snapshot of a day has this as its file name
@@ -38,6 +48,7 @@ export interface Snapshot {
     looksScaryButFine: number;
     working: number;
   };
+  pageChecks?: PageChecks; // absent without a crawl, and in snapshots of older versions
   /** The actionable findings (critical + warning), kept for diffing. */
   findings: SnapshotFinding[];
 }
@@ -50,6 +61,13 @@ function snapshotsDir(siteUrl: string): string {
   const dir = path.join(siteDir(siteUrl), "snapshots");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+function pageChecks(siteUrl: string): PageChecks | undefined {
+  const audit = siteAudit(siteUrl);
+  if (!audit.metrics.htmlPages) return undefined;
+  const { crawledAt, done } = crawlStatus(siteUrl);
+  return { crawledAt, done, pages: audit.metrics.htmlPages, affected: Object.fromEntries(audit.findings.map((f) => [f.id, f.count ?? 1])) };
 }
 
 function compactFinding(f: { id: string; severity: Severity; title: string; count?: number }): SnapshotFinding {
@@ -75,6 +93,7 @@ export async function captureSnapshot(siteUrl: string): Promise<{ key: string; s
       looksScaryButFine: d.triage.looksScaryButFine.length,
       working: d.triage.working.length,
     },
+    pageChecks: pageChecks(siteUrl),
     findings: [...d.triage.fixNow, ...d.triage.worthImproving].map(compactFinding),
   };
   const dir = snapshotsDir(siteUrl);
@@ -125,6 +144,12 @@ export interface MetricDelta {
 /** Like MetricDelta, for numbers that are null when Search Console could not be read. */
 export type NullableDelta = { [K in keyof MetricDelta]: number | null };
 
+export interface PageCheckChange {
+  rule: string;
+  before: number;
+  after: number;
+}
+
 export interface ProgressReport {
   siteUrl: string;
   from: { date: string; capturedAt: string };
@@ -141,6 +166,15 @@ export interface ProgressReport {
     aiClicks28d: NullableDelta;
     aiImpressions28d: NullableDelta;
   };
+  /** How many pages each site_audit rule affected, before and after. */
+  pageChecks?: {
+    from: Omit<PageChecks, "affected">;
+    to: Omit<PageChecks, "affected">;
+    improved: PageCheckChange[];
+    worse: PageCheckChange[];
+    unchanged: PageCheckChange[];
+    note?: string;
+  };
   issues: {
     resolved: SnapshotFinding[]; // in baseline, gone now
     new: SnapshotFinding[]; // not in baseline, present now
@@ -150,6 +184,25 @@ export interface ProgressReport {
 
 function delta(from: number, to: number): MetricDelta {
   return { from, to, change: to - from };
+}
+
+function diffPageChecks(from?: PageChecks, to?: PageChecks): ProgressReport["pageChecks"] {
+  if (!from || !to) return undefined;
+  const rules = [...new Set([...Object.keys(from.affected), ...Object.keys(to.affected)])].map((rule) => ({ rule, before: from.affected[rule] ?? 0, after: to.affected[rule] ?? 0 }));
+  const head = ({ affected: _, ...rest }: PageChecks) => rest;
+  const note = [
+    from.crawledAt === to.crawledAt ? "Both snapshots hold the same crawl, so nothing can have changed. Run crawl_site with reset: true, then snapshot_baseline again." : "",
+    from.done && to.done ? "" : "One of the crawls was not finished, so its counts are too low.",
+    Math.abs(from.pages - to.pages) > Math.max(from.pages, to.pages) / 10 ? `The crawls read ${from.pages} and ${to.pages} pages, so a count can also change because of that. site_audit with compare: true tells the two apart.` : "",
+  ].filter(Boolean).join(" ");
+  return {
+    from: head(from),
+    to: head(to),
+    improved: rules.filter((r) => r.after < r.before),
+    worse: rules.filter((r) => r.after > r.before),
+    unchanged: rules.filter((r) => r.after === r.before),
+    ...(note && { note }),
+  };
 }
 
 /** `undefined`: a snapshot from before we stored that number. */
@@ -196,6 +249,9 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
   if (indexedChange !== 0) parts.push(`${indexedChange > 0 ? "+" : ""}${indexedChange} indexed pages`);
   if (resolved.length > 0) parts.push(`${resolved.length} issue${resolved.length > 1 ? "s" : ""} resolved`);
   if (newly.length > 0) parts.push(`${newly.length} new issue${newly.length > 1 ? "s" : ""}`);
+  const checks = diffPageChecks(from.pageChecks, to.pageChecks);
+  if (checks?.improved.length) parts.push(`Fewer pages affected in ${checks.improved.length} page check${checks.improved.length > 1 ? "s" : ""}`);
+  if (checks?.worse.length) parts.push(`More pages affected in ${checks.worse.length} page check${checks.worse.length > 1 ? "s" : ""}`);
   if (!sameHosts) parts.push("Search traffic is not comparable because different subdomains were left out (hostsLeftOut)");
   if (clicks.change) parts.push(`${clicks.change > 0 ? "+" : ""}${clicks.change} clicks (28d)`);
 
@@ -220,6 +276,7 @@ export function diffSnapshots(from: Snapshot, to: Snapshot): ProgressReport {
       aiClicks28d: traffic(from.metrics.aiClicks28d, to.metrics.aiClicks28d),
       aiImpressions28d: traffic(from.metrics.aiImpressions28d, to.metrics.aiImpressions28d),
     },
+    ...(checks && { pageChecks: checks }),
     issues: { resolved, new: newly, persisting },
   };
 }

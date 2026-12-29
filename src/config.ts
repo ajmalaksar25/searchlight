@@ -92,11 +92,12 @@ export function defaultSite(cfg = loadConfig()): string | undefined {
 
 /**
  * A site as people type it, in the form Search Console uses: "example.com" and "www.example.com" become the domain
- * property, "https://example.com" gets its slash. Without this the same site would have two cache folders.
+ * property, "https://example.com" gets its slash. "host:www.example.com" is that one site, with and without www. Without this the same site would have two cache folders.
  */
 export function normalizeSite(input: string): string {
   const site = input.trim();
   if (/^sc-domain:/i.test(site)) return site.toLowerCase();
+  if (/^host:/i.test(site)) return "host:" + site.toLowerCase().replace(/^host:\s*(https?:\/\/)?(www\.)?/, "").replace(/[/?#].*$/, "");
   if (/^https?:\/\//i.test(site)) return URL.canParse(site) ? new URL(site).href : site;
   if (/^[^\s:/]+\.[^\s:/]+\/?$/.test(site)) return `sc-domain:${site.toLowerCase().replace(/^www\.|\/$/g, "")}`;
   if (/^[^\s:/]+\.[^\s:/]+\//.test(site)) return normalizeSite(`https://${site}`);

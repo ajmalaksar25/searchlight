@@ -23,8 +23,50 @@ export async function fetchText(url: string, userAgent: string, budget?: AbortSi
   return res.text();
 }
 
+/**
+ * "host:example.com" is one site on its own: that host with and without www, and none of its other subdomains. Search
+ * Console has no such property, so its numbers are read from the property that contains it (see gsc.ts).
+ */
+export const oneHost = (siteUrl: string): string | null => (siteUrl.startsWith("host:") ? siteUrl.slice("host:".length) : null);
+
+/** The site's bare name when it is a domain property or a single host; null for a URL prefix. */
+export const siteDomainName = (siteUrl: string): string | null =>
+  oneHost(siteUrl) ?? (siteUrl.startsWith("sc-domain:") ? siteUrl.slice("sc-domain:".length).toLowerCase() : null);
+
+/** A site as people read it, without the prefix that says what kind it is. */
+export const siteName = (siteUrl: string): string => siteUrl.replace(/^(sc-domain:|host:|https?:\/\/)/i, "").replace(/\/+$/, "");
+
+export interface SiteShare {
+  host: string;
+  pages: number;
+}
+
+/** The separate sites behind the pages read for a domain property, largest first, when there is more than one. */
+export function sitesOn(siteUrl: string, urls: Iterable<string>): { sites: SiteShare[]; scopeNote: string } | undefined {
+  if (!siteUrl.startsWith("sc-domain:")) return undefined;
+  const pages = new Map<string, number>();
+  for (const url of urls) {
+    if (!URL.canParse(url)) continue;
+    const host = new URL(url).host.replace(/^www\./, "");
+    pages.set(host, (pages.get(host) ?? 0) + 1);
+  }
+  if (pages.size < 2) return undefined;
+  const sites = [...pages].map(([host, n]) => ({ host, pages: n })).sort((a, b) => b.pages - a.pages);
+  const main = siteUrl.slice("sc-domain:".length);
+  const example = pages.has(main) ? main : sites[0].host;
+  return { sites, scopeNote: `These results mix ${sites.length} sites on one domain. To judge one on its own, or to prove a before and after, use siteUrl "host:${example}".` };
+}
+
 /** Match whole path segments, with either spelling of a prefix's trailing slash. */
 export function boundaryFor(siteUrl: string): (url: string) => boolean {
+  const only = oneHost(siteUrl);
+  if (only) {
+    return (url) => {
+      if (!URL.canParse(url)) return false;
+      const u = new URL(url);
+      return (u.protocol === "http:" || u.protocol === "https:") && (u.host === only || u.host === "www." + only);
+    };
+  }
   const domain = siteUrl.startsWith("sc-domain:") ? siteUrl.slice("sc-domain:".length).toLowerCase() : null;
   let root: URL;
   try {

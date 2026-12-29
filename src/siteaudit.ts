@@ -1,7 +1,7 @@
 import type { Finding, Severity } from "./diagnose.js";
-import { crawlStatus, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
+import { crawlStatus, HEAVY_IMAGE_KB, loadCrawl, loadPreviousCrawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { hidesFromAi } from "./audit.js";
-import { normKey } from "./util/web.js";
+import { normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
 
 /**
@@ -22,6 +22,8 @@ export interface SiteAudit {
   score: number | null;
   grade: string | null;
   headline: string;
+  sites?: SiteShare[]; // when the pages belong to more than one site on the domain
+  scopeNote?: string;
   platform: string | null; // the website builder most pages come from
   metrics: {
     total: number;
@@ -78,6 +80,7 @@ export interface RuleAudit extends Partial<Pick<Finding, "severity" | "title" | 
   note?: string;
 }
 
+const IMAGE_RULES = new Set(["social:image-broken", "img:heavy"]);
 const NO_CRAWL = "No crawl data yet — run crawl_site first, then re-run site_audit.";
 // One page of a rule list ends at whichever comes first. A single row is never cut.
 const PAGE_ROWS = 50;
@@ -148,9 +151,16 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   const before = analyzeCrawl(siteUrl, previous.records, previous);
   const compareOrphans = previous.done && latest.done;
 
+  const linkedFromKnown = new Set(Object.values(cache).filter((r) => previous.records[r.url]).flatMap((r) => [...r.internalLinks, r.finalUrl]));
+
   const changes = (id: string) => {
     const was = new Set(before.rules.get(id)!.records.map((r) => r.url));
     const now = after.rules.get(id)!.records;
+    // Not proof that something broke: nothing the earlier crawl read leads to this page, or that crawl did not check for this.
+    const uncheckedBefore = ({ url }: CrawlRecord) => {
+      const old = previous.records[url];
+      return old ? (IMAGE_RULES.has(id) && old.status === 200 && !old.images) : !(previous.done && linkedFromKnown.has(url));
+    };
     const nowUrls = new Set(now.map((r) => r.url));
     const gone = before.rules.get(id)!.records.filter((r) => !nowUrls.has(r.url));
     // Fixed needs proof: the new crawl opened the page again. One it did not come across (removed, no longer linked, kept
@@ -159,13 +169,20 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     const visited = ({ url }: CrawlRecord) => url in cache && (aboutTheAddress || (cache[url].status > 0 && cache[url].status < 400));
     return {
       stillOpen: now.filter((r) => was.has(r.url)), // the order rows are listed in: open ones first
-      new: now.filter((r) => !was.has(r.url)),
+      new: now.filter((r) => !was.has(r.url) && !uncheckedBefore(r)),
+      notCheckedBefore: now.filter((r) => !was.has(r.url) && uncheckedBefore(r)),
       fixed: gone.filter(visited),
       notRecrawled: gone.filter((r) => !visited(r)),
     };
   };
 
+  const pagesOf = (records: CrawlCache) => Object.values(records).filter((r) => r.status === 200).map((r) => r.url);
+  const [readBefore, readNow] = [pagesOf(previous.records), pagesOf(cache)];
+  const onlyNow = readNow.filter((url) => !previous.records[url]).length;
+  const onlyBefore = readBefore.filter((url) => !cache[url]).length;
+  const samePages = onlyNow + onlyBefore <= Math.max(readBefore.length, readNow.length) / 10;
   const notes = [
+    samePages ? "" : `Don't compare the two grades: the crawls did not read the same pages (${onlyNow} only now, ${onlyBefore} only before). The counts per rule do hold.`,
     latest.done ? "" : "The new crawl is not finished: run crawl_site (without reset) until done.",
     previous.done ? "" : "The earlier crawl was not finished, so some 'new' pages may just not have been visited then.",
     compareOrphans ? "" : "Orphaned pages can only be compared after two complete crawls.",
@@ -181,14 +198,15 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
     const rules = [...after.rules.keys()].flatMap((id) => {
       if (!compareOrphans && id === "links:orphan") return [];
       const c = changes(id);
-      const counts = { rule: id, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length };
+      const counts = { rule: id, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length, ...(c.notCheckedBefore.length && { notCheckedBefore: c.notCheckedBefore.length }) };
       const open = c.notRecrawled.length;
-      return counts.fixed + counts.new + counts.stillOpen + open ? [open ? { ...counts, notRecrawled: open } : counts] : [];
+      return counts.fixed + counts.new + counts.stillOpen + c.notCheckedBefore.length + open ? [open ? { ...counts, notRecrawled: open } : counts] : [];
     });
     return {
       ...head,
       rules,
       ...(latest.done && rules.some((r) => "notRecrawled" in r) && { notRecrawled: "Pages the new crawl did not come across or could not open: removed, no longer linked, or blocked. Don't call them fixed without checking." }),
+      ...(rules.some((r) => "notCheckedBefore" in r) && { notCheckedBefore: "Affected pages the earlier crawl did not read or did not check for this. They may have been like this all along." }),
       hint: "For the pages behind a count, call site_audit with compare: true and that rule.",
     };
   }
@@ -197,7 +215,7 @@ export function siteAuditCompare(siteUrl: string, rule?: string, offset = 0) {
   const c = changes(rule);
   const change = new Map<CrawlRecord, string>(Object.entries(c).flatMap(([name, recs]) => recs.map((r) => [r, name] as const)));
   const detail = after.rules.get(rule)!.detail;
-  const open = (r: CrawlRecord) => change.get(r) === "new" || change.get(r) === "stillOpen";
+  const open = (r: CrawlRecord) => ["new", "stillOpen", "notCheckedBefore"].includes(change.get(r)!);
   const rows = pageRows(cache, [...change.keys()], (r) => ({ change: change.get(r), ...(open(r) ? detail?.(r) : {}) }), offset);
   return { ...head, rule, ...rows };
 }
@@ -305,6 +323,14 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
 
   // --- canonical health ---
   const missingCanon = html200.filter((r) => !r.canonical);
+  // Hosts whose www and bare address compete: both answer, or one forwards to the other only "for now".
+  const bare = (url: string) => (URL.canParse(url) ? new URL(url).host.replace(/^www\./, "") : "");
+  const served = new Set(html200.map((r) => new URL(r.url).host));
+  const competing = new Set([
+    ...[...served].filter((h) => h.startsWith("www.") && served.has(h.slice(4))).map((h) => h.slice(4)),
+    ...tempRedirects.filter((r) => bare(r.url) === bare(r.finalUrl) && new URL(r.url).host !== new URL(r.finalUrl).host).map((r) => bare(r.url)),
+  ]);
+  const canonMatters = missingCanon.some((r) => competing.has(bare(r.url)));
   const hostProtoMismatch: CrawlRecord[] = [];
   const slashMismatch: CrawlRecord[] = [];
   for (const r of html200) {
@@ -323,7 +349,7 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
       slashMismatch.push(r); // same path, differs only by trailing slash
     }
   }
-  add("info", "canonical:missing", missingCanon, `${missingCanon.length} page${missingCanon.length > 1 ? "s have" : " has"} no canonical tag`, "Without a canonical, Google may treat URL variants (slashes, params, www) as duplicates and pick the wrong one.", "Add a self-referencing canonical to each page.");
+  add(canonMatters ? "warning" : "info", "canonical:missing", missingCanon, `${missingCanon.length} page${missingCanon.length > 1 ? "s have" : " has"} no canonical tag`, "Without a canonical, Google may treat URL variants (slashes, params, www) as duplicates and pick the wrong one." + (canonMatters ? " Here the address with www and the one without compete, so Google has to choose between them for every page." : ""), "Add a self-referencing canonical to each page.");
   add("warning", "canonical:host", hostProtoMismatch, `${hostProtoMismatch.length} page${hostProtoMismatch.length > 1 ? "s point" : " points"} their canonical at a different host/protocol`, "This is the www-vs-apex / http-vs-https canonical split — if the live redirect and the canonical disagree, Google sees duplicates and may index the wrong URL.", "Make the canonical host+protocol match the one you actually redirect to.", { technical: hostProtoMismatch[0] && `e.g. ${hostProtoMismatch[0].url} -> canonical ${hostProtoMismatch[0].canonical}`, detail: (r) => ({ canonical: r.canonical }) });
   add("info", "canonical:slash", slashMismatch, `${slashMismatch.length} canonical${slashMismatch.length > 1 ? "s differ" : " differs"} from the live URL only by a trailing slash`, "A canonical that doesn't exactly match the URL Google crawled adds a small ambiguity Google has to resolve.", "Make the canonical string exactly match the served URL (with or without the trailing slash, consistently).", { detail: (r) => ({ canonical: r.canonical }) });
 
@@ -397,6 +423,11 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
   const noAlt = onPage.filter((r) => r.imagesNoAlt?.length);
   add("info", "img:alt", noAlt, n(noAlt, "has images without alt text", "have images without alt text"), "Alt text helps Google understand images and is needed for accessibility.", 'Describe each meaningful image in its alt attribute; use alt="" for decorative ones.', { detail: (r) => ({ images: r.imagesNoAlt }) });
 
+  const badShare = onPage.filter((r) => r.brokenShareImage);
+  add("warning", "social:image-broken", badShare, n(badShare, "has a share image that does not load", "have a share image that does not load"), "The page names a picture for link previews, but its address gives an error or a web page. Shared on LinkedIn, X or WhatsApp, the link shows no picture.", "Open the address in the og:image tag and make it return the image.", { detail: (r) => ({ image: r.brokenShareImage }) });
+  const heavy = onPage.filter((r) => r.heavyImages?.length);
+  add("warning", "img:heavy", heavy, n(heavy, `loads an image over ${HEAVY_IMAGE_KB} KB`, `load an image over ${HEAVY_IMAGE_KB} KB`), "Every visitor downloads the full file, however small it is shown. On a phone that delays the page.", "Resize it to the size it is shown at, save it as WebP or AVIF, and offer smaller versions with srcset.", { detail: (r) => ({ images: r.heavyImages }) });
+
   // --- orphans ---
   add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links found)`, "We found no links to these pages from other pages we read. That makes them harder for Google to discover.", "Add internal links to these pages from related, well-linked pages.");
 
@@ -446,6 +477,7 @@ function analyzeCrawl(siteUrl: string, cache: CrawlCache, status: { done: boolea
     score: canGrade ? score : null,
     grade: canGrade ? grade : null,
     headline,
+    ...sitesOn(siteUrl, html200.map((r) => r.url)),
     platform,
     metrics,
     graph: { nodes: records.length, edges, orphanSample: orphans.slice(0, 10).map((r) => r.url), mostLinked },

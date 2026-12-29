@@ -1,4 +1,4 @@
-import { gscClient, allSearchRows, daysAgo } from "./gsc.js";
+import { gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
 import { readSiteJson, writeSiteJson, quotaUsedToday, addQuota } from "./cache.js";
 import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
 
@@ -67,13 +67,11 @@ async function fetchSitemapUrls(
 
 /** Union of sitemap URLs and URLs seen in the last ~90 days of analytics. */
 export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal): Promise<string[]> {
-  const gsc = await gscClient();
   const set = new Set<string>();
   let sitemapError: unknown;
 
   try {
-    const sm = await gsc.sitemaps.list({ siteUrl }, { signal });
-    for (const s of sm.data.sitemap ?? []) {
+    for (const s of await submittedSitemaps(siteUrl, signal)) {
       if (!s.path) continue;
       if (deferredSitemaps) deferredSitemaps.add(s.path); // The live crawler saves its own sitemap queue.
       else await fetchSitemapUrls(s.path, 0, set);
@@ -101,7 +99,7 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
 async function inspectOne(siteUrl: string, url: string): Promise<InspectionRecord> {
   const gsc = await gscClient();
   const res = await gsc.urlInspection.index.inspect({
-    requestBody: { siteUrl, inspectionUrl: url },
+    requestBody: { siteUrl: await propertyFor(siteUrl), inspectionUrl: url },
   });
   const r = res.data.inspectionResult?.indexStatusResult ?? {};
   return {
@@ -173,7 +171,8 @@ export async function refreshCoverage(
     .filter((u) => age(u) > Math.max(maxAgeDays * DAY_MS, FRESH_MS))
     .sort((a, b) => (age(a) === age(b) ? 0 : age(b) - age(a)));
 
-  const remaining = Math.max(0, URL_INSPECTION_DAILY_QUOTA - quotaUsedToday(siteUrl));
+  const property = await propertyFor(siteUrl); // Google counts per property, also when several sites share one
+  const remaining = Math.max(0, URL_INSPECTION_DAILY_QUOTA - quotaUsedToday(property));
   const budget = Math.min(maxUrls, remaining, pending.length);
 
   let inspected = 0;
@@ -197,7 +196,7 @@ export async function refreshCoverage(
         errors++;
       }
     }
-    addQuota(siteUrl, batch.length); // count attempts against the daily quota
+    addQuota(property, batch.length); // count attempts against the daily quota
     const elapsed = Date.now() - t0;
     if (i + batchSize < budget && elapsed < 1000) await sleep(1000 - elapsed); // stay under 600/min
   }
@@ -206,7 +205,7 @@ export async function refreshCoverage(
   meta.lastInspectRefresh = new Date().toISOString();
   writeSiteJson(siteUrl, "meta.json", meta);
 
-  const usedNow = quotaUsedToday(siteUrl);
+  const usedNow = quotaUsedToday(property);
   const pendingAfter = pending.length - inspected;
   return {
     siteUrl,

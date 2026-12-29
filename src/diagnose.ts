@@ -1,5 +1,5 @@
 import {
-  gscClient,
+  submittedSitemaps,
   runSearchAnalytics,
   lastDays,
   rowsToObjects,
@@ -9,7 +9,7 @@ import { loadCoverage, bucketCoverage } from "./coverage.js";
 import { addSitemap, boundaryFor, loadCrawl } from "./crawl.js";
 import type { Steps } from "./platforms.js";
 import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type ExcludedHost } from "./traffic.js";
-import { normKey, robotsBlocks } from "./util/web.js";
+import { normKey, robotsBlocks, sitesOn, type SiteShare } from "./util/web.js";
 import { blockedCrawlers } from "./aicrawlers.js";
 import { aiTotals } from "./aitraffic.js";
 import { pagespeedApiKey } from "./keys.js";
@@ -40,6 +40,8 @@ export interface Diagnosis {
   grade: string | null;
   hostsLeftOut: ExcludedHost[];
   headline: string;
+  sites?: SiteShare[]; // when the inspected pages belong to more than one site on the domain
+  scopeNote?: string;
   metrics: {
     indexed: number;
     notIndexed: number;
@@ -187,9 +189,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
 
   // --- submitted-sitemap check (GSC) ---
   try {
-    const gsc = await gscClient();
-    const sm = await gsc.sitemaps.list({ siteUrl });
-    if ((sm.data.sitemap ?? []).length === 0) {
+    if ((await submittedSitemaps(siteUrl)).length === 0) {
       findings.push({
         id: "sitemap:not-submitted",
         severity: "warning",
@@ -480,6 +480,7 @@ export async function diagnoseSite(siteUrl: string): Promise<Diagnosis> {
     hostsLeftOut,
     grade,
     headline,
+    ...sitesOn(siteUrl, Object.keys(cov)),
     metrics: {
       indexed: totals.indexed,
       notIndexed: totals.notIndexed,

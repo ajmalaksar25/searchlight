@@ -131,6 +131,7 @@ export interface PageSignals {
   imagesTotal: number;
   imagesMissingAlt: number;
   imagesNoAlt: string[]; // src of each image with no alt attribute at all (alt="" marks it decorative)
+  imageUrls: string[]; // absolute, of images every visitor downloads as they are (no srcset to pick a smaller one from)
   links: string[]; // ALL unique, fragment-stripped, absolute http(s) links (for the crawler's own boundary)
   internalLinks: string[]; // subset of links that are same-HOST as this page (auditor's notion of internal)
   externalLinkCount: number;
@@ -230,6 +231,12 @@ export function analyzeHtml(
     .get()
     .map((src) => (src.startsWith("data:") ? `${src.slice(0, 40)}…` : src)); // an inline image would be pages of base64
 
+  const imageUrls = new Set<string>();
+  $('img[src]:not([srcset]), link[rel="preload"][as="image"][href]:not([imagesrcset])').each((_, el) => {
+    const src = $(el).attr("src") ?? $(el).attr("href")!;
+    if (!$(el).closest("picture, noscript").length && URL.canParse(src, base)) imageUrls.add(new URL(src, base).href);
+  });
+
   const host = safeHost(opts.url);
   const allLinks = new Set<string>();
   $("a[href]").each((_, el) => {
@@ -280,6 +287,7 @@ export function analyzeHtml(
     imagesTotal,
     imagesMissingAlt,
     imagesNoAlt: [...new Set(imagesNoAlt)],
+    imageUrls: [...imageUrls].filter((u) => /^https?:/.test(u)),
     links: [...allLinks],
     internalLinks: internal,
     externalLinkCount,

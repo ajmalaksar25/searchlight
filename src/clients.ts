@@ -1,3 +1,4 @@
+import { siteName } from "./util/web.js";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 
 /**
@@ -22,9 +23,9 @@ export interface WorkEntry {
   url?: string;
 }
 
-/** One client whichever way the site is written: sc-domain:a.com, https://a.com/ and https://www.a.com/ are the same. */
+/** One client whichever way the site is written: sc-domain:a.com, host:a.com, https://a.com/ and https://www.a.com/ are the same. */
 function clientKey(siteUrl: string): string {
-  const address = siteUrl.replace(/^sc-domain:|^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "");
+  const address = siteUrl.replace(/^sc-domain:|^host:|^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "");
   const [host, ...path] = address.split("/");
   return `client:${[host.toLowerCase(), ...path].join("/")}`;
 }
@@ -68,7 +69,7 @@ const squash = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}
 /** The brand words to use: the saved ones, or else the domain's own name, which is a guess worth confirming. */
 export function brandTerms(siteUrl: string, profile = loadProfile(siteUrl)): { terms: string[]; guessed: boolean } {
   if (profile.brandTerms?.length) return { terms: profile.brandTerms, guessed: false };
-  const host = siteUrl.replace(/^sc-domain:|^https?:\/\//g, "").split("/")[0].replace(/^www\./, "");
+  const host = siteName(siteUrl).split("/")[0].replace(/^www\./, "");
   const name = host.split(".")[0];
   return { terms: name.length >= 4 ? [name] : [], guessed: true };
 }

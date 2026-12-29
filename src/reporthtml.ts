@@ -1,3 +1,4 @@
+import { siteName } from "./util/web.js";
 import { isBrand, type ClientProfile } from "./clients.js";
 import { SMALL_CLICKS, type Pair, type ReportData, type ReportRow, type Window } from "./clientreport.js";
 import { field, palette, tally, unitFor } from "./reportdraw.js";
@@ -72,7 +73,7 @@ const SMALL_IMPRESSIONS = 100;
 const TOO_SMALL = "These numbers are still too small to show a trend.";
 
 const lower = (label: string) => (/^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label);
-const clientName = (data: ReportData, profile: ClientProfile) => profile.client || data.siteUrl.replace(/^sc-domain:|^https?:\/\//g, "").replace(/\/$/, "");
+const clientName = (data: ReportData, profile: ClientProfile) => profile.client || siteName(data.siteUrl);
 
 /** The first sentence: a result for the business before a visit, a visit before being shown. Only what was counted. */
 export function opening(data: ReportData, client: string): { text: string; about: "goal" | "visits" | "shown" | "other" } {
@@ -161,7 +162,7 @@ function readable(address: string): string {
 }
 
 export function renderReport(data: ReportData, profile: ClientProfile, text: ReportText = {}): string {
-  const site = data.siteUrl.replace(/^sc-domain:|^https?:\/\//g, "").replace(/\/$/, "");
+  const site = siteName(data.siteUrl);
   const client = clientName(data, profile);
   const called = names(data);
   const s = data.search;

@@ -1,3 +1,4 @@
+import { propertyFor } from "../gsc.js";
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
@@ -22,7 +23,7 @@ export const register: ToolModule = (server, ctx) => {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
         const gsc = await ctx.gsc();
         const res = await gsc.urlInspection.index.inspect({
-          requestBody: { siteUrl: resolved, inspectionUrl, languageCode: languageCode ?? "en-US" },
+          requestBody: { siteUrl: await propertyFor(resolved), inspectionUrl, languageCode: languageCode ?? "en-US" },
         });
         return ok(res.data.inspectionResult ?? {});
       } catch (e) {

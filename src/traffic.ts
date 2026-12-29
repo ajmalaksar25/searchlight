@@ -1,6 +1,6 @@
 import { addSitemap, boundaryFor, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
 import { allSearchRows, lastDays, type AnalyticsRow, type SearchAnalyticsArgs } from "./gsc.js";
-import { requestSignal } from "./util/web.js";
+import { requestSignal, siteDomainName } from "./util/web.js";
 
 type Window = { startDate: string; endDate: string };
 export type ExcludedHost = { host: string; impressions: number };
@@ -14,8 +14,8 @@ export function hostOf(url: string): string {
 }
 
 export function candidateHosts(siteUrl: string): string[] {
-  if (!siteUrl.startsWith("sc-domain:")) return [hostOf(siteUrl)].filter(Boolean);
-  const domain = siteUrl.slice("sc-domain:".length).toLowerCase();
+  const domain = siteDomainName(siteUrl);
+  if (!domain) return [hostOf(siteUrl)].filter(Boolean);
   return [domain, "www." + domain];
 }
 

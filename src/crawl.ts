@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
 import { analyzeHtml, hasRobotsDirective, rulesForGoogle } from "./audit.js";
-import { boundaryFor, requestSignal, fetchText, extractLocs, parseRobotsGroups, robotsBlocks } from "./util/web.js";
+import { boundaryFor, requestSignal, fetchText, extractLocs, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
 export { boundaryFor };
 
 /**
@@ -24,6 +24,9 @@ const CRAWL_CAP = 5000;
 const DEFAULT_MAX_PAGES = 150; // pages fetched per run (resumable)
 const CONCURRENCY = 6;
 const MAX_REDIRECT_HOPS = 8;
+const MAX_IMAGES = 300; // looked at per crawl
+export const HEAVY_IMAGE_KB = 500;
+const IMAGE_HOPS = 3;
 const MAX_CHILD_SITEMAPS = 1000; // of one sitemap index; Google itself allows 50,000
 
 export interface RedirectHop {
@@ -45,6 +48,10 @@ export interface CrawlRecord {
   metaDescription?: string | null;
   h1Count?: number;
   imagesNoAlt?: string[];
+  shareImage?: string | null; // og:image
+  images?: string[];
+  brokenShareImage?: { url: string; status: number };
+  heavyImages?: { url: string; kb: number }[];
   platform?: string; // the website builder, when recognised
   canonical: string | null;
   metaRobots: string | null;
@@ -71,10 +78,18 @@ interface CrawlState {
   robots: RobotsMap;
   origins: string[];
   pendingSeeds?: Seed[];
+  /** The images found, with what the server says about each; null until asked. */
+  images?: Record<string, ImageAnswer | null>;
   /** What this crawl could not take in, in words, so that "complete" is not claimed for part of a site. */
   leftOut?: string[];
   /** Runs in a row that ended on the same sitemap or robots.txt without getting anywhere. */
   stalled?: number;
+}
+
+interface ImageAnswer {
+  status: number; // 0 = not known: blocked by robots.txt, off limits, or no answer
+  kb?: number;
+  html?: boolean; // a page instead of a picture
 }
 
 type Seed =
@@ -110,8 +125,8 @@ function hostOf(url: string): string | null {
 }
 
 function originsFor(siteUrl: string): string[] {
-  if (siteUrl.startsWith("sc-domain:")) {
-    const d = siteUrl.slice("sc-domain:".length);
+  const d = siteDomainName(siteUrl);
+  if (d) {
     return [`https://${d}`, `https://www.${d}`];
   }
   try {
@@ -259,6 +274,68 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, budge
   return { status: 0, finalUrl: current, chain, loop: false, contentType: null, xRobotsTag: null, body: "" };
 }
 
+// ---------- images ----------
+
+/** Pictures often live on another host. Ask there too, but never on this computer or its network. */
+function publicHost(url: string): boolean {
+  const u = new URL(url);
+  return u.protocol === "https:" && u.hostname.includes(".") && !/^[\d.]+$|^\[|\.(local|localhost|internal|lan|home|arpa)$/i.test(u.hostname);
+}
+
+/** The status, type and size of an image, from the headers alone. */
+async function askImage(url: string, inSite: (u: string) => boolean, robots: RobotsMap, budget?: AbortSignal): Promise<ImageAnswer> {
+  let current = url;
+  for (let hop = 0; hop <= IMAGE_HOPS; hop++) {
+    if ((!inSite(current) && !publicHost(current)) || isDisallowed(current, robots)) break;
+    const res = await fetch(current, { redirect: "manual", headers: { "User-Agent": UA }, signal: requestSignal(budget) });
+    await res.body?.cancel();
+    const next = res.status >= 300 && res.status < 400 ? normalize(res.headers.get("location") ?? "", current) : null;
+    if (next) {
+      current = next;
+      continue;
+    }
+    const bytes = Number(res.headers.get("content-length"));
+    return {
+      status: res.status,
+      ...(bytes > 0 && { kb: Math.round(bytes / 1024) }),
+      ...(res.headers.get("content-type")?.includes("text/html") && { html: true }),
+    };
+  }
+  return { status: 0 };
+}
+
+/** Ask about the images not looked at yet, and note on each page which are broken or heavy. */
+async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<void> {
+  const images = (state.images ??= {});
+  const pages = Object.values(cache);
+  let left = false;
+  for (const r of pages) {
+    for (const url of [r.shareImage, ...(r.images ?? [])]) {
+      if (!url || url in images) continue;
+      if (Object.keys(images).length < MAX_IMAGES) images[url] = null;
+      else left = true;
+    }
+  }
+  const note = `Only the first ${MAX_IMAGES} images were checked.`;
+  if (left && !state.leftOut?.includes(note)) (state.leftOut ??= []).push(note);
+
+  const waiting = Object.keys(images).filter((url) => !images[url]);
+  for (let i = 0; i < waiting.length && !budget?.aborted; i += CONCURRENCY) {
+    await Promise.all(waiting.slice(i, i + CONCURRENCY).map(async (url) => {
+      const answer = await askImage(url, inSite, state.robots, budget).catch(() => ({ status: 0 }));
+      if (answer.status || !budget?.aborted) images[url] = answer; // cut off by the time limit: ask again next time
+    }));
+  }
+
+  for (const r of pages) {
+    const share = r.shareImage && images[r.shareImage];
+    const broken = share && ([404, 410].includes(share.status) || share.status >= 500 || (share.status === 200 && share.html));
+    if (broken) r.brokenShareImage = { url: r.shareImage!, status: share.status };
+    const heavy = (r.images ?? []).flatMap((url) => (images[url]?.status === 200 && !images[url].html && (images[url].kb ?? 0) > HEAVY_IMAGE_KB ? [{ url, kb: images[url].kb! }] : []));
+    if (heavy.length) r.heavyImages = heavy;
+  }
+}
+
 // ---------- per-URL processing ----------
 
 function analyze(
@@ -303,6 +380,8 @@ function analyze(
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;
     rec.imagesNoAlt = sig.imagesNoAlt;
+    rec.images = sig.imageUrls.slice(0, 30);
+    rec.shareImage = sig.openGraph.image && normalize(sig.openGraph.image, fr.finalUrl);
     if (sig.platform) rec.platform = sig.platform;
     rec.canonical = sig.canonical;
     rec.metaRobots = sig.metaRobots;
@@ -439,7 +518,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     const origins = originsFor(siteUrl);
     const pendingSeeds: Seed[] = origins.map((origin) => ({ kind: "robots", origin }));
     pendingSeeds.push({ kind: "google" });
-    const frontier = siteUrl.startsWith("sc-domain:") ? [] : [{ url: siteUrl, depth: 0 }];
+    const frontier = siteDomainName(siteUrl) ? [] : [{ url: siteUrl, depth: 0 }];
     state = { seededAt: new Date().toISOString(), done: false, frontier, robots: {}, origins, pendingSeeds };
     cache = {};
     seededThisRun = true;
@@ -514,7 +593,10 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   }
 
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
-  state.done = !state.pendingSeeds?.length && (state.frontier.length === 0 || capped);
+  const allRead = !state.pendingSeeds?.length && (state.frontier.length === 0 || capped);
+  if (allRead) await checkImages(state, cache, inSite, budget);
+  const imagesLeft = allRead ? Object.values(state.images ?? {}).filter((answer) => !answer).length : 0;
+  state.done = allRead && !imagesLeft;
   state.lastRunAt = new Date().toISOString();
   if (opts.reset) keepPrevious(siteUrl);
   writeSiteJson(siteUrl, "crawl.json", cache);
@@ -540,7 +622,9 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     errors,
     statusCounts,
     redirectsFound,
-    note: capped
+    note: imagesLeft
+      ? `Every page is read. Call crawl_site again to check the last ${imagesLeft} image${imagesLeft === 1 ? "" : "s"}.`
+      : capped
       ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
       : state.done
       ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? [])].join(" ")

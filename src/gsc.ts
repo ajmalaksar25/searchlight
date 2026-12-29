@@ -1,6 +1,7 @@
 import type { searchconsole_v1 } from "@googleapis/searchconsole";
 import { getAuthClient } from "./auth.js";
 import { round } from "./util/result.js";
+import { boundaryFor, oneHost } from "./util/web.js";
 
 /**
  * An authorized Search Console v1 client. The auth client type derives from the same package (see auth.ts), so it
@@ -10,6 +11,38 @@ export async function gscClient(): Promise<searchconsole_v1.Searchconsole> {
   const auth = await getAuthClient();
   const { searchconsole } = await import("@googleapis/searchconsole");
   return searchconsole({ version: "v1", auth });
+}
+
+const PROPERTY_TTL_MS = 60_000;
+const found = new Map<string, { at: number; property: string }>();
+
+/**
+ * The Search Console property to ask about a site. Usually the site itself; for "host:example.com" the smallest property
+ * that contains it.
+ */
+export async function propertyFor(siteUrl: string): Promise<string> {
+  const host = oneHost(siteUrl);
+  if (!host) return siteUrl;
+  const hit = found.get(siteUrl);
+  if (hit && Date.now() - hit.at < PROPERTY_TTL_MS) return hit.property;
+  const res = await (await gscClient()).sites.list();
+  const mine = (res.data.siteEntry ?? []).filter((s) => s.siteUrl && s.permissionLevel !== "siteUnverifiedUser").map((s) => s.siteUrl!);
+  const domains = mine
+    .filter((p) => p.startsWith("sc-domain:") && `.${host}`.endsWith("." + p.slice("sc-domain:".length).toLowerCase()))
+    .sort((a, b) => b.length - a.length);
+  // A URL-prefix property holds only one spelling of the address, so it comes second.
+  const property = domains[0] ?? ["https://www.", "https://", "http://www.", "http://"].map((p) => `${p}${host}/`).find((p) => mine.includes(p));
+  if (!property) throw new Error(`No Search Console property of this account contains ${host}. Call list_sites to see which ones it has.`);
+  found.set(siteUrl, { at: Date.now(), property });
+  return property;
+}
+
+/** The sitemaps submitted for a site. Those of its neighbours on the same property are left out. */
+export async function submittedSitemaps(siteUrl: string, signal?: AbortSignal): Promise<searchconsole_v1.Schema$WmxSitemap[]> {
+  const gsc = await gscClient();
+  const res = await gsc.sitemaps.list({ siteUrl: await propertyFor(siteUrl) }, { signal });
+  const all = res.data.sitemap ?? [];
+  return oneHost(siteUrl) ? all.filter((s) => s.path && boundaryFor(siteUrl)(s.path)) : all;
 }
 
 /** YYYY-MM-DD for `n` days before today in Pacific time, the zone Search Console dates use. */
@@ -130,11 +163,16 @@ export async function runSearchAnalytics(
   if (args.scope) requestBody.scope = args.scope;
   if (args.aggregationType) requestBody.aggregationType = args.aggregationType;
   if (args.dataState) requestBody.dataState = args.dataState;
-  if (args.dimensionFilters?.length) {
+  const host = oneHost(args.siteUrl);
+  const filters = [
+    ...(args.dimensionFilters ?? []),
+    ...(host ? [{ dimension: "page" as const, operator: "includingRegex" as const, expression: `^https?://(www\\.)?${host.replace(/\./g, "\\.")}/` }] : []),
+  ];
+  if (filters.length) {
     requestBody.dimensionFilterGroups = [
       {
         groupType: "and",
-        filters: args.dimensionFilters.map((f) => ({
+        filters: filters.map((f) => ({
           dimension: f.dimension,
           operator: f.operator ?? "equals",
           expression: f.expression,
@@ -142,7 +180,7 @@ export async function runSearchAnalytics(
       },
     ];
   }
-  const res = await gsc.searchanalytics.query({ siteUrl: args.siteUrl, requestBody }, { signal });
+  const res = await gsc.searchanalytics.query({ siteUrl: await propertyFor(args.siteUrl), requestBody }, { signal });
   return res.data;
 }
 
