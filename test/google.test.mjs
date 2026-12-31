@@ -171,7 +171,7 @@ test("refresh_coverage inspects old answers again, also for pages that left the 
   const at = (daysOld) => new Date(Date.now() - daysOld * 86400000).toISOString();
   const url = (name) => `https://aged.test/${name}`;
   const reset = () => {
-    writeSiteJson(site, "meta.json", { lastCandidateRefresh: at(0) });
+    writeSiteJson(site, "meta.json", { lastCandidateRefresh: at(0), candidatesComplete: true });
     writeSiteJson(site, "candidates.json", [url("new"), url("fresh")]);
     writeSiteJson(site, "coverage.json", Object.fromEntries(
       [["fresh", 2], ["gone", 45]].map(([n, d]) => [url(n), { url: url(n), verdict: "PASS", coverageState: "x", inspectedAt: at(d) }])

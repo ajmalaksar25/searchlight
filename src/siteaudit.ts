@@ -1,7 +1,7 @@
 import type { Finding, Severity } from "./diagnose.js";
 import { HEAVY_IMAGE_KB, latestCrawl, loadPreviousCrawl, type Crawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { compareCrawls, isHtml, landing, pageDifference, settled } from "./crawlcompare.js";
-import { hidesFromAi } from "./audit.js";
+import { hidesFromAi, OVER_LIMIT_FIX, OVER_LIMIT_WHY, UNREADABLE_FIX, UNREADABLE_WHY } from "./audit.js";
 import { boundaryFor, normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
 
@@ -265,7 +265,8 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     .sort((a, b) => b.inLinks - a.inLinks)
     .slice(0, 10);
 
-  const html200 = records.filter(isHtml);
+  const unreadable = records.filter((r) => isHtml(r) && r.error);
+  const html200 = records.filter((r) => isHtml(r) && !r.error);
   // An older version, or an empty answer, leaves a page without these details.
   const parsed = html200.filter((r) => r.metaDescription !== undefined);
   const answered = records.filter((r) => settled(r, cache, inSite));
@@ -317,6 +318,9 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   const loops = records.filter((r) => r.redirectLoop);
   const longChains = records.filter((r) => !r.redirectLoop && r.redirectChain.length > 1);
   const tempRedirects = records.filter((r) => r.redirectChain.some((h) => h.status === 302 || h.status === 307));
+  add("critical", "html:unreadable", unreadable, `${unreadable.length} page${unreadable.length > 1 ? "s have" : " has"} HTML that could not be read`, UNREADABLE_WHY, UNREADABLE_FIX, records.filter(isHtml), { detail: (r) => ({ error: r.error }) });
+  const tooLarge = parsed.filter((r) => r.tooLarge);
+  add("warning", "html:too-large", tooLarge, `${tooLarge.length} page${tooLarge.length > 1 ? "s have" : " has"} more than 2 MB of HTML`, OVER_LIMIT_WHY, OVER_LIMIT_FIX, parsed);
   add("critical", "redirect:loop", loops, `${loops.length} URL${loops.length > 1 ? "s" : ""} redirect in a loop`, "A redirect loop never resolves — the page is completely unreachable for Google and users.", "Fix the redirect target so it lands on a single working URL that returns 200.", answered, { detail: hops });
   add("warning", "redirect:chain", longChains, `${longChains.length} URL${longChains.length > 1 ? "s" : ""} redirect through 2+ hops`, "Each extra hop slows the page and Google may stop following long chains, so link equity leaks.", "Collapse each chain to a single hop that goes straight to the final 200 URL.", answered, { technical: longChains[0] && `e.g. ${longChains[0].url} -> ${longChains[0].redirectChain.length} hops -> ${longChains[0].finalUrl}`, detail: hops });
   add("info", "redirect:temporary", tempRedirects, `${tempRedirects.length} redirect${tempRedirects.length > 1 ? "s use" : " uses"} a temporary (302/307) status`, "A 302/307 tells Google the move is temporary, so it keeps the OLD URL indexed. If the move is permanent that's the wrong signal.", "If the redirect is permanent, change it to a 301 so Google transfers ranking to the new URL.", answered, { detail: hops });

@@ -118,6 +118,9 @@ test("pages taken down leave the counts, and stay visible while Google lists one
   const p = await refreshCoverage(site);
   assert.deepEqual([p.totalCandidates, p.totalInspected, p.noLongerListed], [2, 2, 2]);
   assert.deepEqual(gone(), [at("older"), at("old")], "the one Google still lists comes first");
+  writeSiteJson(site, "meta.json", { lastCandidateRefresh: new Date().toISOString() });
+  assert.deepEqual(gone(), []);
+  assert.equal((await refreshCoverage(site)).noLongerListed, 2, "a list saved by an older version is read again at once");
   const { triage, metrics } = await diagnoseSite(site);
   assert.deepEqual([metrics.indexed, metrics.notIndexed, metrics.inspected], [2, 0, 2]);
   const info = triage.looksScaryButFine.find((f) => f.id === "coverage:no-longer-listed");

@@ -207,7 +207,8 @@ export async function refreshCoverage(
   const candAge = meta.lastCandidateRefresh
     ? Date.now() - Date.parse(meta.lastCandidateRefresh)
     : Infinity;
-  if (candidates.length === 0 || candAge > CANDIDATE_TTL_MS) {
+  // A list saved before 0.4.1 does not say whether it is complete.
+  if (candidates.length === 0 || candAge > CANDIDATE_TTL_MS || meta.candidatesComplete === undefined) {
     const unread: string[] = [];
     candidates = await collectCandidates(siteUrl, undefined, undefined, unread);
     writeSiteJson(siteUrl, "candidates.json", candidates);
