@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
-import { analyzeHtml, hasRobotsDirective, rulesForGoogle } from "./audit.js";
-import { boundaryFor, requestSignal, fetchText, extractLocs, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
+import { analyzeHtml, hasRobotsDirective, rulesForGoogle, type PageSignals } from "./audit.js";
+import { boundaryFor, requestSignal, fetchText, readText, PAGE_LIMIT, extractLocs, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
 export { boundaryFor };
 
 /**
@@ -52,6 +52,7 @@ export interface CrawlRecord {
   imagesNoAlt?: string[];
   shareImage?: string | null; // og:image
   images?: string[];
+  tooLarge?: true; // over the size Google reads; only the start was parsed
   brokenShareImage?: { url: string; status: number };
   heavyImages?: { url: string; kb: number }[];
   platform?: string; // the website builder, when recognised
@@ -236,6 +237,7 @@ interface FetchResult {
   contentType: string | null;
   xRobotsTag: string | null;
   body: string;
+  cut?: boolean; // the page went on after `body`
   error?: string;
 }
 
@@ -294,13 +296,14 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, mayRe
     }
     const isHtml = !!contentType && contentType.includes("text/html");
     let body = "";
+    let cut = false;
     try {
-      if (isHtml) body = await res.text();
+      if (isHtml) ({ text: body, cut } = await readText(res, PAGE_LIMIT));
       else await res.body?.cancel(); // don't download PDFs, images, ...
     } catch (e) {
       return failed(e);
     }
-    return { status, landed: status, finalUrl: current, chain, loop: false, contentType, xRobotsTag, body };
+    return { status, landed: status, finalUrl: current, chain, loop: false, contentType, xRobotsTag, body, cut };
   }
   // exhausted MAX_REDIRECT_HOPS without a cycle: a long unresolved chain, not a loop
   return { status: 0, finalUrl: current, chain, loop: false, contentType: null, xRobotsTag: null, body: "" };
@@ -350,7 +353,7 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
   const rules = new Map<string, Promise<void>>(); // one request for robots.txt, however many images wait for it
   const readRules = async (origin: string) => {
     const res = await askFor(origin + "/robots.txt", mayGo, budget).catch(() => null);
-    const text = res?.status === 200 ? await res.text().catch(() => "") : "";
+    const { text } = res?.status === 200 ? await readText(res, PAGE_LIMIT).catch(() => ({ text: "" })) : { text: "" };
     const { disallow, allow } = parseRobots(text);
     if (!budget?.aborted) state.robots[origin] = { disallow, allow };
   };
@@ -446,7 +449,14 @@ function analyze(
   // Only parse content for a direct (non-redirected) 200. The crawler already
   // skipped robots-disallowed URLs before fetching, so robotsDisallowed is false.
   if (!redirected && fr.status === 200 && fr.body) {
-    const sig = analyzeHtml(fr.body, { url: fr.finalUrl, status: fr.status, xRobotsTag: fr.xRobotsTag });
+    let sig: PageSignals;
+    try {
+      sig = analyzeHtml(fr.body, { url: fr.finalUrl, status: fr.status, xRobotsTag: fr.xRobotsTag });
+    } catch (e) {
+      rec.error = e instanceof Error ? e.message : String(e);
+      return rec;
+    }
+    if (fr.cut) rec.tooLarge = true;
     rec.title = sig.title;
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;

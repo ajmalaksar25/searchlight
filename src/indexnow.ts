@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { boundaryFor } from "./crawl.js";
-import { FETCH_TIMEOUT_MS } from "./util/web.js";
+import { FETCH_TIMEOUT_MS, PAGE_LIMIT, readText } from "./util/web.js";
 
 /**
  * IndexNow tells Bing and the other engines in the scheme which URLs changed, so they need not wait for a recrawl.
@@ -31,7 +31,7 @@ function keyFor(siteUrl: string): string {
 async function keyIsLive(keyUrl: string, key: string): Promise<boolean> {
   try {
     const res = await fetch(keyUrl, { redirect: "manual", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    return res.status === 200 && (await res.text()).trim() === key;
+    return res.status === 200 && (await readText(res, PAGE_LIMIT)).text.trim() === key;
   } catch {
     return false;
   }

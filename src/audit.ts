@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
-import type { CheerioAPI } from "cheerio";
+import type { CheerioAPI, CheerioOptions } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
-import { FETCH_TIMEOUT_MS } from "./util/web.js";
+import { FETCH_TIMEOUT_MS, PAGE_LIMIT, readText } from "./util/web.js";
 import { detectPlatform, editsInMenus, stepsFor } from "./platforms.js";
 
 const require = createRequire(import.meta.url);
@@ -138,6 +138,28 @@ export interface PageSignals {
   wordCount: number;
 }
 
+export const UNREADABLE_WHY = "The page loads, but its tags are nested so deep that we can't take it apart, so nothing else on it was checked. Browsers stop at 512 levels.";
+export const UNREADABLE_FIX = "Look for a template that opens the same tag again and again without closing it.";
+export const OVER_LIMIT_WHY = "Google reads only the first 2 MB of a page's HTML. Text, links and structured data after that point do not count.";
+export const OVER_LIMIT_FIX = "Move large blocks of inline data, styles and pictures out of the HTML into files of their own, or split the page.";
+
+const MAX_NESTING = 2000; // Chrome itself stops at 512
+
+/** Parse a page, or throw when its tags are nested so deep that reading it would take minutes or overflow the stack. */
+function parsePage(html: string): CheerioAPI {
+  const { load } = require("cheerio") as typeof import("cheerio"); // loaded with the first page, not at start
+  const { adapter } = require("parse5-htmlparser2-tree-adapter") as typeof import("parse5-htmlparser2-tree-adapter");
+  let depth = 0;
+  const treeAdapter: typeof adapter = {
+    ...adapter,
+    onItemPush: () => {
+      if (++depth > MAX_NESTING) throw new Error(`The page has more than ${MAX_NESTING} tags nested inside each other`);
+    },
+    onItemPop: () => void depth--,
+  };
+  return load(html, { treeAdapter } as CheerioOptions);
+}
+
 /**
  * Parse a fetched HTML document into the shared signal set. `opts.status`,
  * `opts.xRobotsTag`, and `opts.robotsDisallowed` let the caller fuse the final
@@ -147,8 +169,7 @@ export function analyzeHtml(
   html: string,
   opts: { url: string; status?: number; xRobotsTag?: string | null; robotsDisallowed?: boolean }
 ): PageSignals {
-  const { load } = require("cheerio") as typeof import("cheerio"); // loaded with the first page, not at start
-  const $ = load(html);
+  const $ = parsePage(html);
   const analytics = detectAnalytics(html);
   const framework = detectFramework(html, $);
   const platform = detectPlatform(html, opts.url);
@@ -349,6 +370,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
 
   let res: Response;
   let html = "";
+  let cut = false;
   let status = 0;
   let finalUrl = rawUrl;
   try {
@@ -358,7 +380,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     });
     status = res.status;
     finalUrl = res.url || rawUrl;
-    html = await res.text();
+    ({ text: html, cut } = await readText(res, PAGE_LIMIT));
   } catch (e) {
     add(
       "critical",
@@ -382,7 +404,24 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     return emptyResult(rawUrl, finalUrl, status, findings);
   }
 
-  const sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: rulesForGoogle(res.headers.get("x-robots-tag")) });
+  let sig: PageSignals;
+  try {
+    sig = analyzeHtml(html, { url: finalUrl, status, xRobotsTag: rulesForGoogle(res.headers.get("x-robots-tag")) });
+  } catch (e) {
+    add(
+      "critical",
+      "html:unreadable",
+      "The page's HTML could not be read",
+      UNREADABLE_WHY,
+      UNREADABLE_FIX,
+      e instanceof Error ? e.message : String(e)
+    );
+    return emptyResult(rawUrl, finalUrl, status, findings);
+  }
+
+  if (cut) {
+    add("warning", "html:too-large", "The page's HTML is larger than 2 MB", OVER_LIMIT_WHY, OVER_LIMIT_FIX);
+  }
 
   // --- title ---
   if (!sig.title) {

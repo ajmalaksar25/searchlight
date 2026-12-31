@@ -1,6 +1,6 @@
 import { addSitemap, boundaryFor, isGone, isSitemap, loadCrawl, parseRobots, type CrawlRecord } from "./crawl.js";
 import { allSearchRows, lastDays, type AnalyticsRow, type SearchAnalyticsArgs } from "./gsc.js";
-import { requestSignal, siteDomainName } from "./util/web.js";
+import { PAGE_LIMIT, readText, requestSignal, siteDomainName } from "./util/web.js";
 
 type Window = { startDate: string; endDate: string };
 export type ExcludedHost = { host: string; impressions: number };
@@ -28,7 +28,7 @@ async function probe(url: string) {
     });
     const location = res.headers.get("location");
     const movedTo = res.status >= 300 && res.status < 400 && location && URL.canParse(location, url) ? new URL(location, url).host.toLowerCase() : undefined;
-    return { status: res.status, body: res.status === 200 ? await res.text() : "", movedTo };
+    return { status: res.status, body: res.status === 200 ? (await readText(res, PAGE_LIMIT)).text : "", movedTo };
   } catch {
     return { status: 0, body: "" };
   }

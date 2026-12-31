@@ -166,7 +166,7 @@ test("coverage runs side by side keep each other's answers and ask nothing twice
   const site = "sc-domain:sideby.test";
   const urls = Array.from({ length: 6 }, (_, i) => `https://sideby.test/${i}`);
   writeSiteJson(site, "candidates.json", urls);
-  writeSiteJson(site, "meta.json", { lastCandidateRefresh: new Date().toISOString() });
+  writeSiteJson(site, "meta.json", { lastCandidateRefresh: new Date().toISOString(), candidatesComplete: true });
   const asked = [];
   let release;
   const held = new Promise((resolve) => (release = resolve));

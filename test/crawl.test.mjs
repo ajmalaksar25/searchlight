@@ -6,7 +6,7 @@ import "../test-support/fake-google.cjs";
 const { crawlSite, loadCrawl, parseRobots } = await import("../dist/crawl.js");
 const { siteAudit, siteAuditRule, siteAuditCompare } = await import("../dist/siteaudit.js");
 const { siteAuditReport } = await import("../dist/report.js");
-const { analyzeHtml } = await import("../dist/audit.js");
+const { analyzeHtml, auditPage } = await import("../dist/audit.js");
 const { extractLocs, robotsBlocks, robotsMatchLen } = await import("../dist/util/web.js");
 const { writeSiteJson } = await import("../dist/cache.js");
 
@@ -361,4 +361,26 @@ test("a page that drops one connection is asked again before it is called broken
   assert.deepEqual(siteAuditRule(url, "status:error").pages.map((p) => p.url), [`${url}dead`]);
   assert.equal(asked["/once"], 2);
   assert.ok(asked["/dead"] >= 2);
+});
+
+test("a page over 2 MB is read as far as Google reads it, and reported", async () => {
+  const big = "<title>Big</title>" + "<p>word</p>".repeat(200_000) + '<a href="/late">past the limit</a>';
+  const url = await site({ "/": '<a href="/big">b</a>', "/big": big });
+  await crawlSite(url);
+  assert.equal(loadCrawl(url)[url + "big"].title, "Big");
+  assert.ok(!(url + "late" in loadCrawl(url)));
+  assert.deepEqual(siteAudit(url).findings.find((f) => f.id === "html:too-large").sampleUrls, [url + "big"]);
+  assert.ok(ids(await auditPage(url + "big")).includes("html:too-large"));
+  assert.ok(!ids(await auditPage(url)).includes("html:too-large"));
+});
+
+test("a page with endless nested tags is reported, quickly, and does not stop the crawl", { timeout: 20000 }, async () => {
+  const url = await site({ "/": '<a href="/deep">d</a><a href="/ok">o</a>', "/deep": "<title>Deep</title>" + "<div>".repeat(100_000), "/ok": "<title>Fine</title>" + "<div>".repeat(400) });
+  const p = await crawlSite(url);
+  assert.equal(p.done, true);
+  assert.equal(loadCrawl(url)[url + "ok"].title, "Fine");
+  const { findings } = siteAudit(url);
+  assert.deepEqual(findings.find((f) => f.id === "html:unreadable").sampleUrls, [url + "deep"]);
+  assert.ok(!findings.find((f) => f.id === "title:missing")?.sampleUrls.includes(url + "deep"));
+  assert.ok(ids(await auditPage(url + "deep")).includes("html:unreadable"));
 });

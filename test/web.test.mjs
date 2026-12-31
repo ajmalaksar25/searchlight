@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { robotsMatchLen, robotsBlocks, normKey, extractLocs, parseRobotsGroups } from "../dist/util/web.js";
+import { robotsMatchLen, robotsBlocks, normKey, extractLocs, parseRobotsGroups, readText } from "../dist/util/web.js";
 
 test("robotsMatchLen handles wildcards and anchors (the /*.pdf trap)", () => {
   assert.ok(robotsMatchLen("/a/b.pdf", "/*.pdf") >= 0, "/*.pdf should match a .pdf path");
@@ -43,4 +43,11 @@ test("parseRobotsGroups keeps per-bot groups (for AI-crawler checks)", () => {
 test("extractLocs pulls and decodes sitemap <loc> URLs", () => {
   const xml = "<urlset><url><loc>https://x.com/a?p=1&amp;q=2</loc></url><url><loc>https://x.com/b</loc></url></urlset>";
   assert.deepEqual(extractLocs(xml), ["https://x.com/a?p=1&q=2", "https://x.com/b"]);
+});
+
+test("the start of a response is read up to the limit, whole characters included", async () => {
+  const res = () => new Response("a€b");
+  assert.deepEqual(await readText(res(), 5), { text: "a€b", cut: false });
+  assert.deepEqual(await readText(res(), 4), { text: "a€", cut: true });
+  assert.deepEqual(await readText(new Response(null), 4), { text: "", cut: false });
 });

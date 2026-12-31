@@ -13,6 +13,30 @@ export function requestSignal(budget?: AbortSignal) {
   return budget ? AbortSignal.any([budget, timeout]) : timeout;
 }
 
+const MB = 1024 * 1024;
+/** Googlebot reads this much of a page and ignores the rest. */
+export const PAGE_LIMIT = 2 * MB;
+/** The sitemap protocol allows no larger file. */
+const SITEMAP_LIMIT = 50 * MB;
+
+/** The start of a response as text, and whether there was more than `limit` bytes of it. */
+export async function readText(res: Response, limit: number): Promise<{ text: string; cut: boolean }> {
+  const decoder = new TextDecoder();
+  const reader = res.body?.getReader();
+  let text = "";
+  let left = limit;
+  for (let part = await reader?.read(); part && !part.done; part = await reader!.read()) {
+    if (part.value.length > left) {
+      text += decoder.decode(part.value.subarray(0, left));
+      await reader!.cancel();
+      return { text, cut: true };
+    }
+    left -= part.value.length;
+    text += decoder.decode(part.value, { stream: true });
+  }
+  return { text: text + decoder.decode(), cut: false };
+}
+
 /** GET a URL as text, throwing on a non-2xx status. Caller supplies the UA. */
 export async function fetchText(url: string, userAgent: string, budget?: AbortSignal): Promise<string> {
   const res = await fetch(url, {
@@ -20,7 +44,9 @@ export async function fetchText(url: string, userAgent: string, budget?: AbortSi
     signal: requestSignal(budget),
   });
   if (!res.ok) throw Object.assign(new Error(`fetch ${url} -> ${res.status}`), { status: res.status });
-  return res.text();
+  const { text, cut } = await readText(res, SITEMAP_LIMIT);
+  if (cut) throw new Error(`fetch ${url} -> larger than 50 MB`);
+  return text;
 }
 
 /** A host name as it stands in URLs: "Bücher.de" is "xn--bcher-kva.de". "" when it is not one. */
