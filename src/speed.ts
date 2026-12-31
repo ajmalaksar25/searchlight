@@ -47,6 +47,36 @@ function verdict(metric: "lcp" | "inp" | "cls", value: number): Severity {
   return "critical";
 }
 
+/** What to do about each phase of the main content's wait, when it is the longest one. */
+const PHASE_ADVICE: Record<string, [spentOn: string, whatToDo: string]> = {
+  timeToFirstByte: ["waiting for the server's first answer", "Cache the page, serve it from a CDN, or ask your host why it answers slowly."],
+  resourceLoadDelay: [
+    "before the main image started to download",
+    "Put it in the HTML as an <img> with fetchpriority=\"high\", without loading=\"lazy\", and not only in CSS or added by a script.",
+  ],
+  resourceLoadDuration: ["downloading the main image", "Compress it, serve it in the size it is shown (WebP or AVIF), and use a CDN."],
+  elementRenderDelay: [
+    "after everything it needs had arrived, before it was shown",
+    "Reduce CSS and JavaScript that block rendering, and check that it is not hidden until a script or an animation shows it.",
+  ],
+};
+
+/** Advice from where the lab test lost the time. Null when it did not say. */
+function lcpAdvice(phases: Record<string, number>, lcpMs: number | null, redirectMs: number): string | null {
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  const advice: string[] = [];
+  // Its savings are simulated like LCP itself, while the phases are measured: compare each with its own total only.
+  const redirects = lcpMs != null && redirectMs >= lcpMs * 0.2;
+  if (redirects)
+    advice.push(`The address redirects before the page opens, which costs about ${seconds(redirectMs)} of the ${seconds(lcpMs)} in the lab test. Link to the final address, and make it one redirect at most.`);
+  const total = Object.values(phases).reduce((sum, ms) => sum + ms, 0);
+  const [longest, ms] = Object.entries(phases).sort((a, b) => b[1] - a[1])[0] ?? [];
+  const known = longest === undefined ? undefined : PHASE_ADVICE[longest];
+  if (known && ms && !(redirects && longest === "timeToFirstByte")) // the redirect is in that phase
+    advice.push(`${redirects ? "After that, the" : "The"} longest wait in the lab test was ${known[0]} (${Math.round((ms / total) * 100)}% of the time). ${known[1]}`);
+  return advice.join(" ") || null;
+}
+
 export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "mobile"): Promise<SpeedResult> {
   const key = pagespeedApiKey();
   if (!key) throw new Error(PAGESPEED_STEPS);
@@ -96,7 +126,8 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
   const opportunities: { id: string; title: string; savingsMs: number }[] = [];
   for (const [id, a] of Object.entries<any>(audits)) {
     const savings = a?.details?.overallSavingsMs;
-    if (typeof savings === "number" && savings >= 50) {
+    // A check that passed can still name savings: what it took above its target. 0.9 is where Lighthouse calls it passed.
+    if (typeof savings === "number" && savings >= 50 && !(a.score >= 0.9)) {
       opportunities.push({ id, title: a.title ?? id, savingsMs: Math.round(savings) });
     }
   }
@@ -132,7 +163,8 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
           (lcpElement ? ` In the lab test the main content was ${lcpElement.snippet}` : ""),
         lateText
           ? "That is text, and other parts of the page were drawn long before it. Check whether it starts hidden (an entrance animation from opacity 0, or a script that shows it) and make it visible from the first paint."
-          : "Optimize the largest image/hero (compress, preload), reduce render-blocking CSS/JS, and use a CDN.");
+          : lcpAdvice(phases, lab.lcpMs, opportunities.find((o) => o.id === "redirects")?.savingsMs ?? 0) ??
+            "Optimize the largest image/hero (compress, preload), reduce render-blocking CSS/JS, and use a CDN.");
   }
   if (hasData && inp != null) {
     const v = verdict("inp", inp);

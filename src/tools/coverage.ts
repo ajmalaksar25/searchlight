@@ -3,7 +3,8 @@ import { ok, fail } from "../util/result.js";
 import { readSiteJson, quotaUsedToday } from "../cache.js";
 import {
   refreshCoverage,
-  loadCoverage,
+  splitCoverage,
+  NO_LONGER_LISTED,
   bucketCoverage,
   pagesInBucket,
   URL_INSPECTION_DAILY_QUOTA,
@@ -20,13 +21,14 @@ export const register: ToolModule = (server, ctx) => {
         "The reconstructed 'Page indexing' report from the local cache: how many URLs are indexed vs not, " +
         "broken down into buckets (e.g. 'Crawled - currently not indexed', 'Discovered', 'Page with redirect', " +
         "'Blocked by robots.txt') with sample URLs. Read-only and instant. Run refresh_coverage first to populate it. " +
-        "Pass `state` to drill into one bucket and list its actual URLs (paginated).",
+        "Pass `state` to drill into one bucket and list its actual URLs (paginated). Addresses that left the sitemaps " +
+        "and search results (usually pages the owner took down) are counted apart in noLongerListed, not in the totals.",
       inputSchema: {
         siteUrl: siteUrlOptional,
         state: z
           .string()
           .optional()
-          .describe("Drill into one bucket: the exact coverageState (as shown in the buckets), e.g. 'Crawled - currently not indexed'."),
+          .describe("Drill into one bucket: the exact coverageState (as shown in the buckets), e.g. 'Crawled - currently not indexed'. For the ones counted apart: '" + NO_LONGER_LISTED + "'."),
         limit: z.number().int().min(1).max(500).optional().describe("For state drill-down: rows to return. Default 50."),
         startRow: z.number().int().min(0).optional().describe("For state drill-down pagination. Default 0."),
       },
@@ -34,13 +36,17 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, state, limit, startRow }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        const cache = loadCoverage(resolved);
+        const { current: cache, noLongerListed } = splitCoverage(resolved);
+        if (state === NO_LONGER_LISTED) {
+          const from = startRow ?? 0;
+          return ok({ state, total: noLongerListed.length, rows: noLongerListed.slice(from, from + (limit ?? 50)) });
+        }
         if (state) return ok(pagesInBucket(cache, state, limit ?? 50, startRow ?? 0));
         const candidates = readSiteJson<string[]>(resolved, "candidates.json", []);
         const meta = readSiteJson<Record<string, string>>(resolved, "meta.json", {});
         const { totals, buckets } = bucketCoverage(cache);
         const pending = candidates.filter((u) => !cache[u]).length;
-        if (totals.totalInspected === 0) {
+        if (totals.totalInspected === 0 && !noLongerListed.length) {
           return ok({
             siteUrl: resolved,
             status: "empty",
@@ -51,6 +57,14 @@ export const register: ToolModule = (server, ctx) => {
           siteUrl: resolved,
           totals,
           buckets,
+          ...(noLongerListed.length && {
+            noLongerListed: {
+              state: NO_LONGER_LISTED,
+              count: noLongerListed.length,
+              stillIndexed: noLongerListed.filter((r) => r.verdict === "PASS").length,
+              sampleUrls: noLongerListed.slice(0, 10).map((r) => r.url),
+            },
+          }),
           coverage: {
             knownUrls: candidates.length,
             inspected: totals.totalInspected,
