@@ -1,6 +1,6 @@
 {
   "name": "searchlight",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "SEO in plain English: check a site, see how Google and its AI answers show it, fix it, prove it, and write the client report.",
   "author": { "name": "Ajmal Aksar", "url": "https://github.com/ajmalaksar25" },
   "homepage": "https://searchlight.ajmalaksar.com",
@@ -10,7 +10,7 @@
   "mcpServers": {
     "searchlight": {
       "command": "npx",
-      "args": ["-y", "@ajmalaksar/searchlight@0.4.0", "serve"],
+      "args": ["-y", "@ajmalaksar/searchlight@0.4.1", "serve"],
       "env": { "SEARCHLIGHT_ENABLE_SETUP": "${SEARCHLIGHT_ENABLE_SETUP:-}" }
     }
   }
