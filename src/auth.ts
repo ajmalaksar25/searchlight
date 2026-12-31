@@ -249,8 +249,8 @@ function callbackPage(error?: string): string {
     ? ["Searchlight is not connected", `Google answered: ${error.replace(/[^\w .-]/g, "")}. Go back to your AI app to try again.`]
     : ["Searchlight is connected", "You can close this tab and go back to your AI app."];
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#16140f;color:#fff;font:18px/1.55 system-ui,sans-serif}
-main{max-width:33rem;padding:2rem}h1{font-size:2.5rem;line-height:1.1;margin:0 0 1rem}h2{font-size:1.125rem;margin:2.5rem 0 .25rem;color:#ffcf24}p{margin:0 0 .75rem}a{color:#ffcf24}</style>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#ffcf24;color:#16140f;text-wrap:pretty;font:18px/1.55 system-ui,sans-serif}
+main{max-width:33rem;padding:2rem}h1{font-size:2.5rem;line-height:1.1;margin:0 0 1rem;text-wrap:balance}h2{font-size:1.125rem;margin:2.5rem 0 .25rem}p{margin:0 0 .75rem}a{color:inherit}</style>
 <main><h1>${title}</h1><p>${text}</p>
 <h2>Your data</h2><p>Google sends it straight to this computer. Searchlight's makers never receive it. The AI app you use reads the results you ask for.</p>
 <p><a href="${PRIVACY_URL}">Read the privacy policy</a> or <a href="https://myaccount.google.com/connections">remove access</a> at any time.</p></main></html>`;

@@ -313,6 +313,7 @@ body {
   color: #16181d;
   font: 400 16px/1.5 Figtree, system-ui, -apple-system, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
   -webkit-font-smoothing: antialiased;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
@@ -338,7 +339,7 @@ h1 {
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.lead { max-width: 36em; font-size: 18px; text-wrap: pretty; }
+.lead { max-width: 36em; font-size: 18px; }
 
 svg { display: block; max-width: 100%; height: auto; fill: none; stroke-linecap: round; overflow: visible; }
 .month { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; margin-top: 52px; }
