@@ -1,6 +1,7 @@
 import { assertOnSite, gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
 import { alone, readSiteJson, writeSiteJson, quotaUsedToday, takeQuota } from "./cache.js";
 import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
+import { isGone, isSitemap } from "./crawl.js";
 
 const COVERAGE_UA = "searchlight coverage crawler";
 
@@ -37,36 +38,45 @@ type CoverageCache = Record<string, InspectionRecord>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Recursively expand a sitemap (handles sitemap-index files) into page URLs. */
+/** Recursively expand a sitemap (handles sitemap-index files) into page URLs. What could not be read goes to `unread`. */
 async function fetchSitemapUrls(
   sitemapUrl: string,
   depth: number,
-  acc: Set<string>
+  acc: Set<string>,
+  unread: string[]
 ): Promise<void> {
-  if (depth > 2 || acc.size >= CANDIDATE_CAP) return;
+  if (depth > 2 || acc.size >= CANDIDATE_CAP) {
+    unread.push(sitemapUrl);
+    return;
+  }
   let xml: string;
   try {
     xml = await fetchText(sitemapUrl, COVERAGE_UA);
-  } catch {
+  } catch (e) {
+    if (!isGone((e as { status?: number }).status)) unread.push(sitemapUrl);
     return;
   }
+  if (!isSitemap(xml)) unread.push(sitemapUrl);
   const isIndex = /<sitemapindex[\s>]/i.test(xml);
   const locs = extractLocs(xml);
   if (isIndex) {
     for (const child of locs) {
+      await fetchSitemapUrls(child, depth + 1, acc, unread);
       if (acc.size >= CANDIDATE_CAP) break;
-      await fetchSitemapUrls(child, depth + 1, acc);
     }
   } else {
     for (const u of locs) {
-      if (acc.size >= CANDIDATE_CAP) break;
+      if (acc.size >= CANDIDATE_CAP) {
+        unread.push(sitemapUrl);
+        break;
+      }
       acc.add(u);
     }
   }
 }
 
-/** Union of sitemap URLs and URLs seen in the last ~90 days of analytics. */
-export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal): Promise<string[]> {
+/** Union of sitemap URLs and URLs seen in the last ~90 days of analytics. `unread` gets every source that failed. */
+export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal, unread: string[] = []): Promise<string[]> {
   const set = new Set<string>();
   let sitemapError: unknown;
 
@@ -74,10 +84,11 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
     for (const s of await submittedSitemaps(siteUrl, signal)) {
       if (!s.path) continue;
       if (deferredSitemaps) deferredSitemaps.add(s.path); // The live crawler saves its own sitemap queue.
-      else await fetchSitemapUrls(s.path, 0, set);
+      else await fetchSitemapUrls(s.path, 0, set, unread);
     }
   } catch (e) {
     sitemapError = e; // analytics still contributes
+    unread.push("sitemaps");
   }
 
   try {
@@ -91,6 +102,7 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
     for (const r of rows) if (r.keys?.[0]) set.add(r.keys[0]);
   } catch (e) {
     if (sitemapError) throw e; // nothing could be read, so don't call it up to date
+    unread.push("search analytics");
   }
 
   return [...set].filter(boundaryFor(siteUrl));
@@ -134,12 +146,33 @@ export function loadCoverage(siteUrl: string): CoverageCache {
   return readSiteJson<CoverageCache>(siteUrl, "coverage.json", {});
 }
 
+/** The bucket for inspected addresses that are now in no submitted sitemap and got no impressions for 90 days. */
+export const NO_LONGER_LISTED = "No longer in your sitemaps or search results";
+
+/**
+ * The cached inspections, with the addresses that left the site's own lists set apart. They are not pages of the site
+ * any more as far as we know, but Google may still list one. Nothing is set apart unless every list could be read. The
+ * latest crawl does not decide: it may be older than the day a page was taken down.
+ */
+export function splitCoverage(siteUrl: string): { current: CoverageCache; noLongerListed: InspectionRecord[] } {
+  const cache = loadCoverage(siteUrl);
+  const candidates = new Set(readSiteJson<string[]>(siteUrl, "candidates.json", []));
+  const { candidatesComplete } = readSiteJson<SiteMeta>(siteUrl, "meta.json", {});
+  if (!candidatesComplete || !candidates.size) return { current: cache, noLongerListed: [] };
+  const all = Object.entries(cache);
+  return {
+    current: Object.fromEntries(all.filter(([url]) => candidates.has(url))),
+    noLongerListed: all.filter(([url]) => !candidates.has(url)).map(([, r]) => r).sort((a, b) => Number(b.verdict === "PASS") - Number(a.verdict === "PASS")),
+  };
+}
+
 export interface RefreshProgress {
   siteUrl: string;
   inspectedThisRun: number;
   errors: number;
   totalCandidates: number;
   totalInspected: number;
+  noLongerListed: number;
   pendingAfter: number;
   quotaUsedToday: number;
   quotaPerDay: number;
@@ -153,12 +186,13 @@ const IN_WORK_MS = 2 * 60_000; // after that the run was stopped halfway
 
 interface SiteMeta {
   lastCandidateRefresh?: string;
+  candidatesComplete?: boolean; // every sitemap and Search Analytics could be read
   lastInspectRefresh?: string;
 }
 
 /**
  * Advance the crawl by up to `maxUrls`, within today's quota. Resumable. Inspects new URLs first, then every cached
- * one older than `maxAgeDays`, also when it has left the sitemap and analytics: its old answer still counts in the report.
+ * one older than `maxAgeDays`, also when it has left the sitemap and analytics: Google may still list it.
  */
 export async function refreshCoverage(
   siteUrl: string,
@@ -174,9 +208,10 @@ export async function refreshCoverage(
     ? Date.now() - Date.parse(meta.lastCandidateRefresh)
     : Infinity;
   if (candidates.length === 0 || candAge > CANDIDATE_TTL_MS) {
-    candidates = await collectCandidates(siteUrl);
+    const unread: string[] = [];
+    candidates = await collectCandidates(siteUrl, undefined, undefined, unread);
     writeSiteJson(siteUrl, "candidates.json", candidates);
-    saveMeta({ lastCandidateRefresh: new Date().toISOString() });
+    saveMeta({ lastCandidateRefresh: new Date().toISOString(), candidatesComplete: unread.length === 0 });
     candidatesRefreshed = true;
   }
 
@@ -223,16 +258,17 @@ export async function refreshCoverage(
     wanted = next;
   }
   saveMeta({ lastInspectRefresh: new Date().toISOString() });
-  const cache = loadCoverage(siteUrl);
+  const { current, noLongerListed } = splitCoverage(siteUrl);
 
   const usedNow = quotaUsedToday(property);
-  const pendingAfter = due(cache).length;
+  const pendingAfter = due(loadCoverage(siteUrl)).length;
   return {
     siteUrl,
     inspectedThisRun: inspected,
     errors,
     totalCandidates: candidates.length,
-    totalInspected: Object.keys(cache).length,
+    totalInspected: Object.keys(current).length,
+    noLongerListed: noLongerListed.length,
     pendingAfter,
     quotaUsedToday: usedNow,
     quotaPerDay: URL_INSPECTION_DAILY_QUOTA,

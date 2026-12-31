@@ -4,11 +4,12 @@ import google from "../test-support/fake-google.cjs";
 
 const { boundaryFor, sitesOn } = await import("../dist/util/web.js");
 const { runSearchAnalytics, propertyFor, submittedSitemaps } = await import("../dist/gsc.js");
-const { refreshCoverage, loadCoverage } = await import("../dist/coverage.js");
+const { refreshCoverage, loadCoverage, splitCoverage } = await import("../dist/coverage.js");
 const { crawlSite, loadCrawl } = await import("../dist/crawl.js");
+const { diagnoseSite } = await import("../dist/diagnose.js");
 const { siteAudit, siteAuditCompare } = await import("../dist/siteaudit.js");
 const { captureSnapshot, diffSnapshots } = await import("../dist/snapshot.js");
-const { quotaUsedToday, writeSiteJson } = await import("../dist/cache.js");
+const { quotaUsedToday, readSiteJson, writeSiteJson } = await import("../dist/cache.js");
 
 const realFetch = globalThis.fetch;
 beforeEach(() => google.signIn());
@@ -88,6 +89,44 @@ test("coverage of one site leaves its neighbours alone and counts against the sh
   assert.ok(calls.filter((c) => c.url.includes(":inspect")).every((c) => c.body.siteUrl === "sc-domain:cov.test"));
   assert.equal(p.quotaUsedToday, 2);
   assert.equal(quotaUsedToday("sc-domain:cov.test"), 2);
+});
+
+test("pages taken down leave the counts, and stay visible while Google lists one", async () => {
+  const site = "sc-domain:down.test";
+  const at = (p) => "https://down.test/" + p;
+  const map = (...paths) => ({ [at("sitemap.xml")]: "<urlset>" + paths.map((p) => `<loc>${at(p)}</loc>`).join("") + "</urlset>" });
+  const listed = { sitemaps: [at("sitemap.xml")], pages: [at("")] };
+  const nextDay = () => writeSiteJson(site, "meta.json", { ...readSiteJson(site, "meta.json", {}), lastCandidateRefresh: "2026-01-01" });
+  const gone = () => splitCoverage(site).noLongerListed.map((r) => r.url);
+  account([site], listed);
+  web(map("a", "old", "older"));
+  assert.equal((await refreshCoverage(site)).totalInspected, 4);
+  assert.deepEqual(gone(), []);
+  const cache = loadCoverage(site);
+  cache[at("old")] = { ...cache[at("old")], verdict: "NEUTRAL", coverageState: "URL is unknown to Google" };
+  writeSiteJson(site, "coverage.json", cache);
+
+  nextDay();
+  web({ [at("sitemap.xml")]: { status: 503 } });
+  assert.equal((await refreshCoverage(site)).noLongerListed, 0, "a sitemap that could not be read proves nothing");
+  nextDay();
+  web({ [at("sitemap.xml")]: "<html>Back soon</html>" });
+  assert.equal((await refreshCoverage(site)).noLongerListed, 0, "nor does another page in its place");
+
+  nextDay();
+  web(map("a"));
+  const p = await refreshCoverage(site);
+  assert.deepEqual([p.totalCandidates, p.totalInspected, p.noLongerListed], [2, 2, 2]);
+  assert.deepEqual(gone(), [at("older"), at("old")], "the one Google still lists comes first");
+  const { triage, metrics } = await diagnoseSite(site);
+  assert.deepEqual([metrics.indexed, metrics.notIndexed, metrics.inspected], [2, 0, 2]);
+  const info = triage.looksScaryButFine.find((f) => f.id === "coverage:no-longer-listed");
+  assert.match(info.title, /^2 addresses are no longer/);
+  assert.match(info.why, /still lists 1 of them/);
+  assert.ok(!JSON.stringify(triage).includes("unknown to Google"));
+
+  writeSiteJson(site, "crawl.json", { [at("old")]: { url: at("old"), status: 200, redirectChain: [] } });
+  assert.deepEqual(gone(), [at("older"), at("old")], "a crawl from before it was taken down changes nothing");
 });
 
 test("a crawl of one site does not wander to a subdomain, and needs no sign-in", async () => {

@@ -77,5 +77,42 @@ test("page_speed names the main content and says when text is shown late", async
   assert.deepEqual(text.lcpElement, { snippet: '<p class="intro">', selector: "main > p", phases: { elementRenderDelay: 1208 } });
   assert.match(text.findings[0].whatToDo, /starts hidden/);
   const image = await speed([delay, { subpart: "resourceLoadDuration", duration: 900 }]);
-  assert.match(image.findings[0].whatToDo, /Optimize the largest image/);
+  assert.match(image.findings[0].whatToDo, /after everything it needs had arrived.*57%.*hidden until/);
+});
+
+test("page_speed gives the advice its own numbers point to, and lists no check that passed", async () => {
+  process.env.SEARCHLIGHT_PAGESPEED_API_KEY = "k";
+  const speed = async (phases, savings, lcp = 2581) => {
+    globalThis.fetch = async () => Response.json({
+      lighthouseResult: {
+        audits: {
+          "largest-contentful-paint": { numericValue: lcp },
+          "first-contentful-paint": { numericValue: 2400 },
+          "lcp-breakdown-insight": {
+            details: { items: [
+              { type: "table", items: Object.entries(phases).map(([subpart, duration]) => ({ subpart, duration })) },
+              { type: "node", snippet: '<img src="/a.webp">', selector: "img" },
+            ] },
+          },
+          ...Object.fromEntries(Object.entries(savings).map(([id, [score, overallSavingsMs]]) => [id, { title: id, score, details: { overallSavingsMs } }])),
+        },
+      },
+    });
+    const r = await pageSpeed("https://cards.test/");
+    return { ids: r.opportunities.map((o) => o.id), advice: r.findings[0]?.whatToDo };
+  };
+  const image = { timeToFirstByte: 100, resourceLoadDelay: 1585, resourceLoadDuration: 291, elementRenderDelay: 50 };
+  const redirected = await speed(image, { redirects: [0, 1665], "server-response-time": [1, 264], "render-blocking-insight": [0.5, 90], unscored: [null, 80] });
+  assert.deepEqual(redirected.ids, ["redirects", "render-blocking-insight", "unscored"]);
+  assert.match(redirected.advice, /^The address redirects.*about 1\.7s of the 2\.6s.*After that, the longest wait.*before the main image started to download \(78%/);
+  assert.doesNotMatch(redirected.advice, /ompress/);
+
+  assert.match((await speed(image, {})).advice, /^The longest wait .*fetchpriority/);
+  assert.match((await speed({ ...image, resourceLoadDuration: 3000 }, { redirects: [0, 200] })).advice, /^The longest wait .*Compress it/);
+  assert.match((await speed({ ...image, timeToFirstByte: 3000 }, {})).advice, /server's first answer/);
+  const both = (await speed({ ...image, timeToFirstByte: 3000 }, { redirects: [0, 1665] })).advice;
+  assert.match(both, /redirects/);
+  assert.doesNotMatch(both, /server/, "the redirect is what the server's first answer waited for");
+  assert.match((await speed({}, {})).advice, /Optimize the largest image/, "no phases: the general advice");
+  assert.deepEqual(await speed(image, { "server-response-time": [1, 264] }, 900), { ids: [], advice: undefined });
 });

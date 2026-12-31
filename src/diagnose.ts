@@ -5,7 +5,7 @@ import {
   rowsToObjects,
   type AnalyticsRow,
 } from "./gsc.js";
-import { loadCoverage, bucketCoverage } from "./coverage.js";
+import { loadCoverage, splitCoverage, bucketCoverage } from "./coverage.js";
 import { addSitemap, boundaryFor, latestCrawl, type Crawl } from "./crawl.js";
 import { Reconciled, type Evidence } from "./reconcile.js";
 import type { Steps } from "./platforms.js";
@@ -235,7 +235,10 @@ export async function examineSite(siteUrl: string): Promise<Examined> {
   const left = new Set(hostsLeftOut.map((r) => r.host));
   // --- coverage findings (from cache) ---
   const allCoverage = loadCoverage(siteUrl);
-  const cov = Object.fromEntries(Object.entries(allCoverage).filter(([url]) => inSite(url) && !left.has(hostOf(url))));
+  const counted = (url: string) => inSite(url) && !left.has(hostOf(url));
+  const split = splitCoverage(siteUrl);
+  const cov = Object.fromEntries(Object.entries(split.current).filter(([url]) => counted(url)));
+  const noLongerListed = split.noLongerListed.filter((c) => counted(c.url));
   const { totals, buckets } = bucketCoverage(cov);
   for (const b of buckets) {
     const map = STATE_MAP[b.state] ?? {
@@ -253,7 +256,23 @@ export async function examineSite(siteUrl: string): Promise<Examined> {
       sampleUrls: b.sampleUrls,
     });
   }
-  if (totals.totalInspected === 0) {
+  if (noLongerListed.length) {
+    const n = noLongerListed.length;
+    const indexed = noLongerListed.filter((c) => c.verdict === "PASS").length;
+    findings.push({
+      id: "coverage:no-longer-listed",
+      severity: "info",
+      title: `${n} ${n === 1 ? "address is" : "addresses are"} no longer in your sitemaps or search results`,
+      why:
+        "They were inspected earlier. Now they are in no sitemap submitted to Search Console and Google showed none of them in the last 90 days, so they do not count in the numbers above. That is normal for pages you took down." +
+        (indexed ? ` Google still lists ${indexed} of them.` : " Google lists none of them."),
+      whatToDo:
+        "If you took them down, let each one redirect to the page that replaces it, or answer 404 or 410. If one is still a page people should find, put it in a submitted sitemap.",
+      count: n,
+      sampleUrls: noLongerListed.slice(0, 10).map((c) => c.url),
+    });
+  }
+  if (totals.totalInspected === 0 && !noLongerListed.length) {
     findings.push({
       id: "coverage:empty",
       severity: "info",
@@ -283,7 +302,7 @@ export async function examineSite(siteUrl: string): Promise<Examined> {
     listed: [...sitemapPages],
     unread: [...new Set(unread)],
     robots: robotsRules,
-    indexed: Object.fromEntries(Object.values(cov).map((c) => [c.url, c.verdict === "PASS"])),
+    indexed: Object.fromEntries([...Object.values(cov), ...noLongerListed].map((c) => [c.url, c.verdict === "PASS"])),
   };
   if (crawlRecs.length > 0) {
     const reconciled = new Reconciled(Object.fromEntries(crawlRecs.map((r) => [r.url, r])), evidence);
