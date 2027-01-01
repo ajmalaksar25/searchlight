@@ -59,6 +59,7 @@ const CLIENT_WORDS: Record<string, [string, string]> = {
   "index:noindex": ["Pages hidden from Google", "These pages ask Google to leave them out. That is right for some pages, and lost visitors for others."],
   "index:nosnippet": ["Pages Google may not quote", "A setting stops Google from showing a description or using the page in AI answers."],
   "schema:invalid": ["Broken background data", "Extra details meant for Google contain a mistake, so Google ignores them."],
+  "schema:dates": ["Incomplete dates in the background data", "Google cannot fully read these dates. A small fix."],
   "hreflang:non-reciprocal": ["Language versions not linked both ways", "Google may show visitors the wrong language."],
   "canonical:host": ["Two addresses for the same page", "Google has to guess which address is the real one."],
   "dup:url-variants": ["The same page at several addresses", "Google may split its attention between the copies."],

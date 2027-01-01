@@ -248,7 +248,7 @@ the pages. It never suggests changing only a date.
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
-canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images/HTML past the 2 MB Google reads)
+canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images/incomplete dates in structured data/HTML past the 2 MB Google reads)
 you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
 what to fix and the pages linking to it, paged by `offset`.

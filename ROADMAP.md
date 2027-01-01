@@ -36,22 +36,20 @@ check the live result. Every item below has to make that loop easier to start, m
 - **Watch, not just check:** `watch_site` and `searchlight watch` report only what is new since the last run.
 - **Freshness that means something:** `fading_pages` lists pages that lose clicks, which searches fell, and sitemaps whose
   dates don't match the pages. It never suggests changing only a date.
+- **Dates in structured data:** the mistakes behind Google's "Invalid datetime value" mail, with the value to paste.
 
 ## Next, in this order
 
 1. **Analytics in the same click.** Signing in to Search Console no longer needs a Google Cloud project. Analytics does,
    until Google has reviewed that permission for the shared client (a demo video and a written reason). Done when a
    stranger goes from install to a report with visits in it without opening Google Cloud.
-2. **Values in structured data.** Today we report what is missing. Also check what is there: dates without a time zone
-   where Google asks for one, impossible dates, and addresses that aren't complete. Done when a page with the mistake from
-   Google's own warning mail is reported with the corrected value, and correct pages report nothing.
-3. **The whole brand.** Put Search Console's profile properties (Instagram, YouTube, TikTok, X) next to the website in
+2. **The whole brand.** Put Search Console's profile properties (Instagram, YouTube, TikTok, X) next to the website in
    the client report. They already appear in `account_overview`.
-4. **Bing's own data.** Queries, pages and crawl problems from the Bing Webmaster API (free key). Bing's AI report has
+3. **Bing's own data.** Queries, pages and crawl problems from the Bing Webmaster API (free key). Bing's AI report has
    no API yet; add it when it does.
-5. **What Google sees after JavaScript.** Compare the page before and after rendering, with an optional browser so that
+4. **What Google sees after JavaScript.** Compare the page before and after rendering, with an optional browser so that
    the normal install stays small.
-6. **Near-duplicate pages.** Find groups of pages that say the same (city pages are the usual case) and advise to merge.
+5. **Near-duplicate pages.** Find groups of pages that say the same (city pages are the usual case) and advise to merge.
 
 ## What we will not do
 

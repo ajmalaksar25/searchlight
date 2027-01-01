@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
 import { analyzeHtml, hasRobotsDirective, rulesForGoogle, type PageSignals } from "./audit.js";
+import type { SchemaDate } from "./schemadates.js";
 import { boundaryFor, requestSignal, fetchText, readText, PAGE_LIMIT, extractLocs, modificationDay, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
 export { boundaryFor };
 
@@ -65,6 +66,7 @@ export interface CrawlRecord {
   indexable: boolean; // 200 + not noindex + not robots-disallowed
   hreflang: { lang: string; href: string }[];
   schemaInvalid: number; // count of unparseable JSON-LD blocks
+  schemaDates?: SchemaDate[]; // absent in crawls from before this check
   internalLinks: string[]; // normalized, same-site (crawl boundary), deduped
   externalLinkCount: number;
   depth: number;
@@ -499,6 +501,7 @@ function analyze(
     rec.indexable = sig.indexable;
     rec.hreflang = sig.hreflang;
     rec.schemaInvalid = sig.schemaInvalid;
+    rec.schemaDates = sig.schemaDates;
     // Re-filter ALL links through the crawl boundary (broader than same-host for domain props).
     rec.internalLinks = sig.links.filter(inSite);
     rec.externalLinkCount = sig.links.length - rec.internalLinks.length;
