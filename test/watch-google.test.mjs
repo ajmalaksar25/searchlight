@@ -146,6 +146,21 @@ test("a stalled inspection and stalled analytics time out separately, leaving ot
   assert.equal(r.changes[0].pages[0].url, u + "a");
 });
 
+test("an inspection that times out once is asked again", async (t) => {
+  const u = "https://hiccup.test/";
+  web({ [u]: full(link("a")), [u + "a"]: full() });
+  let asked = 0;
+  account([u], (_, body) => {
+    if (body?.inspectionUrl === u && asked++ === 0) return new Promise(() => {});
+    if (body?.inspectionUrl) return pass(true);
+  });
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms === 20000 ? 50 : ms, ...args));
+  const r = await watch(u);
+  assert.equal(asked, 2);
+  assert.doesNotMatch(r.notChecked, /indexing|time ran out/i);
+});
+
 test("signing in again keeps the history and reads the property with the new account", async () => {
   const u = "https://switch.test/";
   const site = "host:switch.test";

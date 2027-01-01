@@ -70,7 +70,7 @@ function history(siteUrl: string) {
     const json = JSON.stringify(state);
     if (Buffer.byteLength(json) > 16 * 1024 * 1024) throw new Error("Watch reached its 16 MB state limit. No state saved.");
     fs.writeFileSync(file + ".tmp", json);
-    if (current) fs.renameSync(file, path.join(dir, "previous.json"));
+    if (current) fs.copyFileSync(file, path.join(dir, "previous.json"));
     fs.renameSync(file + ".tmp", file);
     // A late reply must never clear another run's findings.
     return () => {
@@ -98,15 +98,21 @@ function reason(e: unknown) {
 let nextInspection = 0;
 async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) => void) {
   const results = new Map<string, boolean>();
+  const queue = urls.slice(0, 500);
+  const first = queue.length;
   let next = 0;
   const worker = async () => {
-    while (next < Math.min(500, urls.length)) {
-      const url = urls[next++];
+    while (next < queue.length) {
+      const again = next >= first;
+      const url = queue[next++];
       const now = Date.now();
       const at = Math.max(now, nextInspection);
       nextInspection = at + 101;
       if (at > now) await sleep(at - now);
-      const result = await googleDeadline((signal) => inspectUrl(siteUrl, url, "en-US", signal)).catch(onError);
+      const result = await googleDeadline((signal) => inspectUrl(siteUrl, url, "en-US", signal)).catch((e) => {
+        if (again || reason(e) !== "time ran out") onError(e);
+        else queue.push(url);
+      });
       const verdict = result?.indexStatusResult?.verdict;
       if (verdict === "PASS" || verdict === "FAIL" || verdict === "NEUTRAL") results.set(url, verdict === "PASS");
       else if (result) onError("no verdict");
@@ -281,7 +287,7 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     if (traffic === null && !results.size && inspect.length) missing.add("Google clicks and indexing");
     else {
       if (traffic === null) missing.add("Google clicks");
-      if (results.size < inspect.length) missing.add(`Google indexing (${inspect.length - results.size} pages)`);
+      if (results.size < inspect.length) missing.add(`Google indexing (${inspect.length - results.size} page${inspect.length - results.size === 1 ? "" : "s"})`);
     }
     if (inspect.length > 500) reasons.add("500 inspection limit reached");
     for (const [url, indexed] of results) {
