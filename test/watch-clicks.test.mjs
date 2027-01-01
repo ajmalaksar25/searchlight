@@ -128,3 +128,38 @@ test("a slow slide twelve weeks apart opens once and another 30% below the last 
   assert.match(worse.changes[0].pages[0].from, /400/);
   assert.deepEqual((await run([...steady(1000), 280])).changes, []);
 });
+
+test("a handful of clicks last year says nothing about the season", () => {
+  for (const year of [steady(0, 17), steady(1, 17), Array.from({ length: 17 }, (_, i) => i % 3)]) {
+    assert.equal(clickFall([...steady(500), 50], year, false).bad, true);
+    assert.equal(clickFall([...steady(500), 50], year, true).bad, true);
+  }
+});
+
+test("small sites need a fall of 40%. A slide that also happened last year is the season", () => {
+  assert.equal(clickFall([...steady(20, 12), ...steady(13, 4)], [], true).bad, false);
+  assert.equal(clickFall([...steady(20, 12), ...steady(12, 4)], [], true).bad, true);
+  const slide = [...steady(1000, 4), ...steady(800, 8), ...steady(700, 4)];
+  const seasonal = [...steady(500, 4), ...steady(400, 8), ...steady(350, 5)];
+  assert.equal(clickFall(slide, [], true).bad, true);
+  assert.equal(clickFall(slide, seasonal, true).bad, false);
+  assert.equal(clickFall([...steady(40, 12), ...steady(20, 4)], [...steady(40, 12), ...steady(20, 5)], true).bad, false);
+});
+
+test("a site nobody sees any more is an alert, quiet days are zero, a new site is not incomplete", async (t) => {
+  const { run } = weeks(t, "gone");
+  await run(steady(1000));
+  const gone = await run(steady(1000), { missing: 7 });
+  assert.deepEqual(gone.changes.map((g) => g.rule), ["traffic:site"]);
+  assert.match(gone.changes[0].pages[0].to, /^0 clicks/);
+  const fresh = weeks2(t, "fresh");
+  await fresh();
+  assert.match((await fresh()).notChecked, /none counted yet/);
+});
+
+function weeks2(t, site) {
+  const u = "https://" + site + ".test/";
+  web({ [u]: full(), [feed]: "[]" });
+  account([u], (_, body) => body?.inspectionUrl ? { inspectionResult: { indexStatusResult: { verdict: "PASS" } } } : {});
+  return () => call("watch_site", { siteUrl: u });
+}

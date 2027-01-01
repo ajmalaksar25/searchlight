@@ -594,7 +594,7 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
   state.frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
 }
 
-async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[], onError?: (e: unknown) => void) {
+async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[], later: string[] = [], onError?: (e: unknown) => void) {
   const budget = opts.timeBudgetMs === undefined ? undefined : AbortSignal.timeout(opts.timeBudgetMs);
   const maxPages = Math.max(1, Math.min(opts.maxPages ?? DEFAULT_MAX_PAGES, CRAWL_CAP));
   const inSite = boundaryFor(siteUrl);
@@ -638,7 +638,13 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   };
 
   const retries: Queued[] = [];
-  while (!budget?.aborted && (state.frontier.length || retries.length) && crawledThisRun < maxPages && total < CRAWL_CAP) {
+  while (!budget?.aborted && (state.frontier.length || retries.length || later.length) && crawledThisRun < maxPages && total < CRAWL_CAP) {
+    if (!state.frontier.length && later.length) {
+      for (const url of later.splice(0)) if (inSite(url) && !cache[url] && !queued.has(url)) {
+        state.frontier.push({ url, depth: 0 });
+        queued.add(url);
+      }
+    }
     // Reserve the failed pages' places and give the server time to recover.
     if (retries.length && (!state.frontier.length || crawledThisRun + retries.length >= maxPages)) {
       await sleep(3000);
@@ -712,7 +718,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   }
 
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
-  const allRead = !state.pendingSeeds?.length && (state.frontier.length === 0 || capped);
+  const allRead = !state.pendingSeeds?.length && !later.length && (state.frontier.length === 0 || capped);
   if (allRead && !watchUrls) await checkImages(state, cache, inSite, budget);
   const imagesLeft = allRead ? Object.values(state.images ?? {}).filter((answer) => !answer).length : 0;
   const silent = allRead ? Object.values(state.images ?? {}).filter((answer) => answer?.noAnswer).length : 0;
@@ -722,8 +728,8 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
 }
 
 /** A fresh, in-memory crawl. Even a stopped watch cannot replace a saved crawl or its queue. */
-export async function watchCrawl(siteUrl: string, maxPages: number, urls: string[], onError?: (e: unknown) => void) {
-  const { state, cache, skipped, capped } = await runCrawl(siteUrl, { reset: true, maxPages }, urls, onError);
+export async function watchCrawl(siteUrl: string, maxPages: number, urls: string[], later: string[], onError?: (e: unknown) => void) {
+  const { state, cache, skipped, capped } = await runCrawl(siteUrl, { reset: true, maxPages }, urls, [...later], onError);
   return { records: Object.values(cache), blocked: skipped, robots: state.robots, done: state.done && !capped };
 }
 

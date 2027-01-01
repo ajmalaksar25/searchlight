@@ -274,3 +274,69 @@ test("blocked and year-old unseen addresses cannot displace a new page. The stat
   fs.writeFileSync(stateFile(u), JSON.stringify(state));
   assert.match(JSON.stringify(await watch(u, 2)), /limit of 5000|5000.page limit/i);
 });
+
+test("pages that are gone for good never push out the ones still there", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://churn.test/";
+  const pages = { [u]: full() };
+  const asked = web(pages);
+  let next = 0;
+  let live = [];
+  const turnover = (n) => {
+    for (const name of live.splice(0, n)) pages[u + name] = { status: 404 };
+    for (let i = 0; i < n; i++) live.push("p" + next++);
+    for (const name of live) pages[u + name] ??= full();
+    pages[u] = full(live.map(link).join(""));
+  };
+  turnover(8);
+  await watch(u, 12);
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(week);
+    turnover(1);
+    if (i === 9) asked.length = 0;
+    await watch(u, 12);
+  }
+  // Twelve are gone and eight are there. Three runs of twelve read every page that was there all along.
+  for (const name of live.slice(0, 5)) assert.ok(asked.includes(u + name), name);
+  for (const name of live.slice(0, 6)) pages[u + name] = full(noindex);
+  const found = new Set();
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(week);
+    for (const c of (await watch(u, 12)).changes) if (c.rule === "index:noindex") for (const p of c.pages) found.add(p.url);
+  }
+  assert.ok(found.size >= 5, [...found].join());
+});
+
+test("a page sent to another site is an alert, and so is a whole site", async () => {
+  const u = "https://hacked.test/";
+  const pages = { [u]: full(link("off") + link("go") + link("docs")), [u + "off"]: full(), [u + "docs"]: full(), [u + "go"]: redirect("https://partner.test/?x") };
+  web(pages);
+  assert.deepEqual((await watch(u)).changes, []);
+  pages[u + "off"] = redirect("https://casino.test/win");
+  pages[u + "docs"] = redirect("https://docs.hacked.test/");
+  const r = await watch(u);
+  assert.deepEqual(rules(r), ["redirect:offsite"]);
+  assert.deepEqual(r.changes[0].pages, [{ url: u + "off", from: "direct page", to: "redirects to casino.test" }]);
+  pages[u + "off"] = full();
+  assert.match((await watch(u)).recovered, /off \(Pages redirected to another site\)/);
+  pages[u] = redirect("https://casino.test/");
+  for (const name of ["off", "docs", "go"]) delete pages[u + name];
+  await assert.rejects(watch("https://hacked.test/", 1), /now redirects to casino\.test/);
+});
+
+test("three pages sent home over three weeks are reported together", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://home.test/";
+  const names = ["a", "b", "c", "d"];
+  const pages = { [u]: full(names.map(link).join("")), ...Object.fromEntries(names.map((n) => [u + n, full()])) };
+  pages[u + "d"] = redirect("/");
+  web(pages);
+  await watch(u);
+  const seen = [];
+  for (const n of names.slice(0, 3)) {
+    t.mock.timers.tick(week);
+    pages[u + n] = redirect("/");
+    seen.push((await watch(u)).changes[0]?.count ?? 0);
+  }
+  assert.deepEqual(seen, [0, 0, 3]);
+});

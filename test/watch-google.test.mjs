@@ -125,7 +125,7 @@ test("a slow inspection does not hold up the next 499 and no run spends more tha
   const report = await watch(u, 505);
   assert.equal(calls, 500);
   assert.equal(quotaUsedToday(u), 500);
-  assert.match(report.notChecked, /indexing.*5 pages/);
+  assert.match(report.notChecked, /indexing of 5 more pages/);
 });
 
 test("a stalled inspection and stalled analytics time out separately, leaving other answers intact", async (t) => {

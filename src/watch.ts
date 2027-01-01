@@ -21,6 +21,7 @@ const problems = {
   "html:unreadable": ["reachable", "Unreadable pages", "Check that the server returns readable HTML."],
   "robots:blocked": ["robots", "Blocked by robots.txt", "Remove the matching Disallow rule if this page should be crawled."],
   "index:noindex": ["noindex", "Noindex added", "Remove noindex if this page should appear in search."],
+  "redirect:offsite": ["redirect", "Pages redirected to another site", "Check who changed this. If it was not you, treat the site as hacked and restore it."],
   "redirect:away": ["redirect", "Pages redirected to the home page", "Check the destination and undo any unintended move."],
   "index:dropped": ["indexed", "Dropped out of Google", "Check the indexing reason and canonical in Search Console."],
   "traffic:site": ["clicks", "Site clicks down", "Compare queries and impressions in Search Console."],
@@ -49,6 +50,8 @@ const schema = z.object({
 });
 type State = z.infer<typeof schema>;
 const limit = 5000;
+const INSPECTIONS = 500;
+const RETRIES = 50;
 export const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim();
 const examples = (urls: string[]) => urls.slice(0, 5).join(", ") + (urls.length > 5 ? ` and ${urls.length - 5} more` : "");
 
@@ -98,7 +101,7 @@ function reason(e: unknown) {
 let nextInspection = 0;
 async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) => void) {
   const results = new Map<string, boolean>();
-  const queue = urls.slice(0, 500);
+  const queue = [...urls];
   const first = queue.length;
   let next = 0;
   const worker = async () => {
@@ -110,7 +113,7 @@ async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) =
       nextInspection = at + 101;
       if (at > now) await sleep(at - now);
       const result = await googleDeadline((signal) => inspectUrl(siteUrl, url, "en-US", signal)).catch((e) => {
-        if (again || reason(e) !== "time ran out") onError(e);
+        if (again || reason(e) !== "time ran out" || queue.length >= first + RETRIES) onError(e);
         else queue.push(url);
       });
       const verdict = result?.indexStatusResult?.verdict;
@@ -122,6 +125,28 @@ async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) =
   return results;
 }
 
+/**
+ * Oldest answers first. Problems already open get a third of the places and other known pages the next third: pages that are
+ * gone for good must not push out the ones still there, and a big site must not keep new pages out. The rest fill what is left.
+ */
+function inTurn(ids: string[], open: Set<string>, places: number, last: (id: string) => number) {
+  const oldest = [...ids].sort((a, b) => last(a) - last(b));
+  const known = oldest.filter((id) => open.has(id));
+  const fine = oldest.filter((id) => !open.has(id));
+  const share = Math.max(1, Math.floor(places / 3));
+  const now = [...known.splice(0, share)];
+  now.push(...fine.splice(0, Math.max(1, 2 * share - now.length)));
+  return { now, later: [...fine, ...known] };
+}
+
+/** The other site a page now leads to. A subdomain of the same site is not one. */
+function otherSite(r: CrawlRecord) {
+  const code = r.finalStatus ?? r.status;
+  if (!r.redirectChain.length || r.redirectLoop || code < 300 || code >= 400) return;
+  const [from, to] = [r.url, r.finalUrl].map((url) => new URL(url).hostname.replace(/^www\./, ""));
+  return ("." + to).endsWith("." + from) || ("." + from).endsWith("." + to) ? undefined : to;
+}
+
 export async function watchSite(siteUrl: string, maxPages = 150) {
   const signedIn = hasToken();
   const { state, first, warning, save } = history(siteUrl);
@@ -131,18 +156,19 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   const missing = new Set<string>();
   const reasons = new Set<string>();
   const onError = (e: unknown) => { reasons.add(reason(e)); };
-  const byAge = (a: string, b: string) => Number(earlier.has(b)) - Number(earlier.has(a)) ||
-    (state.pages[a]?.inspected ?? 0) - (state.pages[b]?.inspected ?? 0);
   for (const [id, page] of Object.entries(state.pages)) {
     if (!earlier.has(id) && Date.parse(today) - Date.parse(page.seen) >= 365 * 86400000) delete state.pages[id];
   }
-  const urls = Object.keys(state.pages).sort(byAge).map((id) => state.pages[id].url);
-  const crawl = await watchCrawl(siteUrl, maxPages, urls, signedIn ? onError : undefined);
+  const turns = inTurn(Object.keys(state.pages), earlier, maxPages, (id) => Date.parse(state.pages[id].seen));
+  const [now, later] = [turns.now, turns.later].map((ids) => ids.map((id) => state.pages[id].url));
+  const crawl = await watchCrawl(siteUrl, maxPages, now, later, signedIn ? onError : undefined);
   if (reasons.size) missing.add("Search Console sources");
   const read = (r: CrawlRecord) => !r.error && (r.finalStatus ?? r.status) === 200;
   if (!crawl.records.some(read)) {
     const statuses = crawl.records.filter((r) => [202, 204, 304, 401, 403, 429].includes(r.finalStatus ?? r.status));
-    const why = statuses.length ? "No readable page returned by " + examples(statuses.map((r) => `${r.url} (${r.finalStatus ?? r.status})`)) + "."
+    const elsewhere = crawl.records.map(otherSite).find(Boolean);
+    const why = elsewhere ? `It now redirects to ${elsewhere}. If you did not do that, treat the site as hacked.`
+      : statuses.length ? "No readable page returned by " + examples(statuses.map((r) => `${r.url} (${r.finalStatus ?? r.status})`)) + "."
       : crawl.records.length ? "Check the server and try again." : "Check the rules in robots.txt.";
     throw new Error(`Could not read any page of ${siteName(siteUrl)}. ${why} No watch state saved.`);
   }
@@ -154,7 +180,7 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     const open = state.open[key];
     if (!bad) {
       if (open) {
-        recovered.push(open.url);
+        recovered.push(`${open.url} (${problems[open.rule][1]})`);
         delete state.open[key];
       }
       return;
@@ -243,6 +269,11 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
       observe(url, "redirect:loop", true, "reachable", "redirect loop");
       continue;
     }
+    const away = otherSite(r);
+    if (away) {
+      observe(url, "redirect:offsite", true, "direct page", `redirects to ${away}`);
+      continue;
+    }
     if (!code || [401, 403, 429].includes(code) || (code !== 200 && code < 400) || (r.error && r.redirectChain.length)) {
       const why = !code || r.error ? "no answer" : code === 429 ? "too many requests" :
         [401, 403].includes(code) ? "no permission" : "no page returned";
@@ -262,7 +293,10 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
       continue;
     }
     observe(url, "status:4xx", false);
-    observe(url, "redirect:away", home.has(id), "direct page", `redirects to ${r.finalUrl}`, !home.has(id) || massRedirect);
+    // One page sent home is usually a choice. Keep counting, so three over several weeks are reported too.
+    if (!home.has(id) || massRedirect || page.answers.redirect?.bad !== false) {
+      observe(url, "redirect:away", home.has(id), "direct page", `redirects to ${r.finalUrl}`);
+    }
     if (!r.noindex && r.metaDescription === undefined && r.contentType?.includes("text/html")) {
       unchecked.push(`${url} (empty page)`);
       continue;
@@ -276,20 +310,23 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   let since: string | undefined;
   let incomplete = !!warning;
   if (signedIn) {
-    inspect.sort((a, b) => byAge(pageKey(a), pageKey(b)));
+    const byId = new Map(inspect.map((url) => [pageKey(url), url]));
+    const order = inTurn([...byId.keys()], earlier, INSPECTIONS, (id) => state.pages[id]?.inspected ?? 0);
+    const turn = [...order.now, ...order.later].slice(0, INSPECTIONS).map((id) => byId.get(id)!);
     const [results, traffic] = await Promise.all([
-      indexing(siteUrl, inspect, onError),
+      indexing(siteUrl, turn, onError),
       watchClicks(siteUrl, state.week, moves, state.open, (e) => {
         missing.add("last year's Google clicks");
         onError(e);
       }).catch((e) => { onError(e); return null; }),
     ]);
-    if (traffic === null && !results.size && inspect.length) missing.add("Google clicks and indexing");
+    const unanswered = turn.length - results.size;
+    if (traffic === null && !results.size && turn.length) missing.add("Google clicks and indexing");
     else {
       if (traffic === null) missing.add("Google clicks");
-      if (results.size < inspect.length) missing.add(`Google indexing (${inspect.length - results.size} page${inspect.length - results.size === 1 ? "" : "s"})`);
+      if (unanswered) missing.add(`Google indexing (${unanswered} page${unanswered === 1 ? "" : "s"})`);
     }
-    if (inspect.length > 500) reasons.add("500 inspection limit reached");
+    if (byId.size > turn.length) missing.add(`Google indexing of ${byId.size - turn.length} more pages, which come first next time`);
     for (const [url, indexed] of results) {
       const id = pageKey(url);
       const page = state.pages[id];
