@@ -54,7 +54,7 @@ Summarize their answers as a short plan and get a yes before executing.
 - For key pages: `audit_page <url>` → title/meta/canonical/H1/OG/schema/alt/content-depth + **GA tag presence**.
 - If a GA4 property exists but the tag is missing: `ga_measurement_id <site>` → **fetch the `G-XXXX` ID automatically** (don't ask the user to paste it). Only ask for it if no property matches the site and none is being created.
 - `page_speed <url>` → Core Web Vitals, and which element the page made people wait for.
-- `keyword_ideas <site>` (after a crawl) with topics in the customer's words and the countries they live in → real searches that no page targets yet. It gives no volumes, so never invent any; suggest only pages for things the site really offers.
+- `keyword_ideas <site>` (after a crawl) with topics in the customer's words and the countries they live in → searches Google suggests that no page targets yet. It gives no volumes, so never invent any; suggest only pages for things the site really offers.
 - `ai_visibility <site>` → how often Google's AI Overviews and AI Mode show the site, and which pages. `ga_report` (preset `ai_assistants`) → visits from ChatGPT, Perplexity, Claude and others. Under about 100 impressions, report the numbers but draw no conclusion.
 - `google_updates <site>` → before you explain any rise or fall: did a Google update roll out in those days? Mention an announced one, and advise against big rewrites while it rolls out.
 - `ga_report` (preset `traffic`) / `query_search_analytics` (preset `top_pages`) / `find_opportunities` → is anyone arriving, and from where.
@@ -73,7 +73,7 @@ Order the work by impact (fix blockers before discovery before polish). For each
 2. **broken redirects** (`Redirect error`) → one clean hop to a 200.
 3. **sitemap unreachable** (307/404) → make `/sitemap.xml` return 200 with canonical URLs; then `submit_sitemap` (write mode).
 4. **discovery** (`URL is unknown to Google`) → ensure pages are in the reachable sitemap + internally linked.
-5. **on-page** → titles, meta, canonical, OG image, schema, content depth (write copy from what each page really says). Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
+5. **on-page** → titles, meta, canonical, OG image, schema, content depth. Before you judge or rewrite a page, read it: `audit_page` with `text: true` returns its words, links and buttons. Write from what it really says, and ask the owner for facts only they know (prices, times, experience) instead of inventing them. Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
 6. **analytics gap** → see §4.
 
 ### Provisioning (setup mode only — confirm each; these are real, account-level)
@@ -104,6 +104,8 @@ Then verify against the deployed URL (below). With write mode on, offer `submit_
 Once the deploy is live, `crawl_site` once with `reset: true`, again without it until `done`, then `site_audit` with `compare: true` for fixed / new / still-open per rule. Pages under `notCheckedBefore` have a problem the earlier crawl could not have seen: never report them as caused by the work. When its `note` says the crawls read different pages, give the counts per rule, not the two grades. Re-run `diagnose_site` / `inspect_url` / `audit_page` to confirm each fix resolved — verify in-browser / against the deployed URL, don't just claim it. Then **capture an "after": `snapshot_baseline <site>` again, and run `progress_report <site>`** to diff against the baseline from §2 (it compares the first and the last; pass `from` and `to` when there are others in between) — that's the real, repeatable before→after (resolved / new / persisting issues, never those under `unconfirmed`, `pageChecks` with pages fixed, new and still affected per check (give those, not `before` minus `after`; `notRecrawled`, `notCheckedBefore` and `notComparable` prove nothing), score & traffic deltas), not a hand-built table. Report what changed, what's still **pending external systems** and why (Google re-crawl ~days; GA "active" flag ~48h; these delays are identical for manual or automated, so they don't count against setup time), and the next-best action.
 
 ## Keep watch
+Log the date and full page address in `work_log` when a change goes live. When asked if it helped, use `change_result` with similar unchanged pages in `compareWith` if known, and mention other work and Google updates in those weeks.
+
 After a fix, offer `watch_site <site>`: it reports only what is new since its last run, so a quiet week says so in one line. The first run saves a starting point. It doesn't run by itself. Offer to schedule it weekly only where this app can run tasks on this computer; otherwise give `npx -y @ajmalaksar/searchlight watch <site>` for cron or Windows Task Scheduler. "Too few clicks to judge" is normal for a small site.
 
 ## Feedback

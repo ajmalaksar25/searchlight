@@ -37,6 +37,12 @@ you whether something on that page keeps Google away.
 
 ## Install
 
+**Let your assistant do it.** Tell Claude, Codex or Grok Build, with your own address in it:
+
+```
+Read https://searchlight.ajmalaksar.com/install.txt and set up Searchlight for me. Then check example.com.
+```
+
 ### Claude Desktop, no terminal needed
 
 1. Download **[searchlight.mcpb](https://github.com/ajmalaksar25/searchlight/releases/latest/download/searchlight.mcpb)**.
@@ -215,7 +221,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 | The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `fading_pages`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
 | Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
-| Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
+| Before and after | `change_result`, `snapshot_baseline`, `list_snapshots`, `progress_report` |
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
 | Changes, with `--write` or `--setup` | `submit_sitemap`, `delete_sitemap`, `submit_indexnow`, and with `--setup` the GA4 and verification tools |
 
@@ -243,6 +249,10 @@ cron or Windows Task Scheduler once a week, or let an AI app with scheduled task
 **`fading_pages`** lists pages that lost many clicks over 90 days, compared with the same days last year when Google has
 them, with the searches that fell and the last edit date the page states. It also lists sitemap dates to check because they don't match
 the pages. It never suggests changing only a date.
+
+**`change_result`** compares whole weeks of Google Search traffic before and after an edit. Give it the date and page
+addresses or let it use the latest pages in `work_log`. It compares them with similar pages you left alone or, roughly,
+with the rest of the site. It lists other work and Google updates and says when the numbers are too small to judge.
 
 **`google_updates`** lists Google's core and spam updates with your traffic before and after each one.
 `compare_periods` and `progress_report` warn you when an update falls inside the days you compare.

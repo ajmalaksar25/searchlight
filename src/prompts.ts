@@ -12,8 +12,10 @@ Who you are helping: often a marketer, freelancer or site owner without code or 
 Start: call auth_status. Without a Google sign-in, crawl_site, site_audit, audit_page, keyword_ideas and google_updates already work, so show something useful first and offer the sign-in after it. A client's site is a Search Console property: list_sites shows the ones this person can open. Without one, pass the plain domain (example.com): it covers www and subdomains.
 
 Site check: crawl_site (call it again while it says pages are left), then site_audit, then diagnose_site if signed in.
+Words: before you judge or rewrite a page, read it with audit_page and text: true. Quote what stands there next to what you propose, and ask for facts only the owner knows (prices, delivery times, experience) instead of inventing them. Once it's published, read the page again before you say it's live, and log it with work_log and the page's address.
 Fixes: if you can edit the site's code, offer to. Otherwise give the steps for the site's own platform (\`steps\` in the results) and the exact text to paste.
 Traffic questions: compare_periods, ai_visibility, ga_report, and google_updates before you explain any rise or fall.
+When asked if an edit helped, use change_result with the pages and date from work_log and say what else happened.
 Keeping watch: watch_site reports only what is new since its last run. fading_pages (after a crawl) shows which pages lose clicks and why to look at them.
 Several clients: account_overview with days: 7 shows which sites moved. client_profile and work_log are your memory between chats: read them before you ask, and save the client's name, goals, brand words and finished work there.
 Report for a client: client_report writes a file that can be sent or printed. Ask what work was done; never invent it.
@@ -68,7 +70,7 @@ Compare the periods by page and by search, check whether a Google update was rol
   add(
     "content_ideas",
     "What should I write about?",
-    "Pages worth adding or improving, from real searches.",
+    "Pages worth adding or improving, from what people search for and ask.",
     {
       site,
       topics: z.string().optional().describe("What the business offers, in its customers' words"),
@@ -76,12 +78,13 @@ Compare the periods by page and by search, check whether a Google update was rol
     },
     (a) =>
       `Suggest what ${a.site} should publish or improve next.${a.topics ? ` It offers: ${a.topics}.` : " First work out from the site what it offers, and check that with me."}${a.countries ? ` Customers are in: ${a.countries}.` : ""}
-Start with pages that already show up in Google but could do better, then find real searches no page answers yet. Give me at most 8 ideas in order, each with the searches behind it, whether to improve a page or write a new one, a working title, and what first-hand knowledge it needs from us. No search volumes, and no near-copies of one page for many places or phrasings.`
+Ask me first what customers ask before they buy, unless the client profile already says: those questions count most. Then look at pages that already show up in Google but could do better, and at searches no page answers yet. Before you suggest a new page, read the closest existing one (audit_page with text: true) and say whether the answer belongs there. Give me at most 8 ideas in order, each with the searches behind it, whether to improve a page or write a new one, a working title, and what first-hand knowledge it needs from us. No search volumes, and no near-copies of one page for many places or phrasings.`
   );
 
   add("improve_page", "Improve one page", "New title, description and content advice for a single page.", { url: z.string().describe("The page's full address") }, (a) =>
     `Improve this page for the people who search for it: ${a.url}
-Audit it, and if I am signed in, look at which searches it appears for. Give me a new title and description I can paste, what is missing for the visitor, which other pages of the site should link to it, and where to change each of these on my website platform. Keep every claim true to what the page and the business really offer.`
+Read it first (audit_page with text: true), and if I am signed in, look at which searches it appears for. Say in one sentence who the page is for and what they should do next, and whether the page gets them there. Then give me at most three changes, the most useful first: the sentence that stands there now, the one to replace it with, and why. Ask me for facts only I know, such as prices, times or an example, and leave a clear gap rather than invent one. Add a new title and description I can paste, which other page of the site should link here and from which sentence, and where to change each of these on my website platform.
+When I say it is published, read the page again, tell me whether the new words are there, and save it with work_log and the page's address so that we can see later whether it helped.`
   );
 
   add("connect_google", "Connect my Google data", "Step by step: Search Console and Analytics.", {}, () =>

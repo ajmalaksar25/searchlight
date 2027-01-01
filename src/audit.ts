@@ -46,6 +46,8 @@ export interface AuditResult {
   openGraph: Record<string, string | null>;
   twitter: Record<string, string | null>;
   findings: Finding[];
+  /** Only when asked for. */
+  text?: PageText;
 }
 
 function detectAnalytics(html: string): { ga4: string | null; gtm: string | null; universal: string | null } {
@@ -416,7 +418,7 @@ export function fixFor(id: string, framework: string | null): string | undefined
   }
 }
 
-export async function auditPage(rawUrl: string): Promise<AuditResult> {
+export async function auditPage(rawUrl: string, options: { text?: boolean } = {}): Promise<AuditResult> {
   const findings: Finding[] = [];
   const add = (
     severity: Severity,
@@ -461,6 +463,18 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
       "Fix the server response so the page returns 200.",
     );
     return emptyResult(rawUrl, finalUrl, status, findings);
+  }
+
+  const type = res.headers.get("content-type");
+  if (type && !/^\s*(text\/(html|plain|xml)|application\/(xhtml\+xml|xml))/i.test(type)) {
+    add(
+      "info",
+      "content:not-a-page",
+      "This address is a file, not a web page",
+      `It answers with ${type.split(";")[0].trim()}, so there is no title, heading or page text to check.`,
+      "Check the address of the page itself.",
+    );
+    return { ...emptyResult(rawUrl, finalUrl, status, findings), score: null, grade: null };
   }
 
   let sig: PageSignals;
@@ -625,7 +639,16 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     openGraph: sig.openGraph,
     twitter: sig.twitter,
     findings,
+    ...(options.text && { text: pageText(html, finalUrl, cut, sig.scriptOnly) }),
   };
+}
+
+function pageText(html: string, url: string, cut: boolean, scriptOnly: boolean): PageText {
+  const text = readPage(html, url);
+  const missing = scriptOnly ? "The page adds its text with JavaScript, so these are not the words a visitor sees."
+    : cut ? "The page is larger than 2 MB and was only read up to there."
+    : text.complete ? undefined : `The page is longer. These are its first ${TEXT_LIMIT} characters.`;
+  return missing ? { ...text, complete: false, missing } : text;
 }
 
 type Tag = { name: string; attribs: Record<string, string>; parent?: unknown };
@@ -643,7 +666,104 @@ function belongsToPage(el: unknown): boolean {
   return true;
 }
 
-type Node = { data?: string; children?: Node[] };
+type Node = { type?: string; name?: string; data?: string; attribs?: Record<string, string>; children?: Node[] };
+
+export interface PageText {
+  /** The page in reading order: # headings, - list items, [links](address, or the path on the same site), [button: words], (field: words), (picture: words). */
+  words: string;
+  /** False when the page has more words than these. */
+  complete: boolean;
+  /** Why words are missing. */
+  missing?: string;
+}
+
+const TEXT_LIMIT = 20_000; // characters, about 3,000 words
+const BLOCKS = /^(address|article|aside|blockquote|body|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|legend|li|main|nav|ol|p|pre|section|summary|table|tbody|thead|tr|ul)$/;
+
+/** What a visitor reads on the page, without its menus and footer, so that someone can judge and rewrite it. */
+export function readPage(html: string, url: string, limit = TEXT_LIMIT): PageText {
+  const $ = parsePage(html);
+  const named = $("base[href]").attr("href") ?? "";
+  const base = URL.canParse(named, url) ? new URL(named, url).href : url;
+  $("script, style, noscript, template, iframe, nav, [role=navigation], [role=contentinfo]").remove();
+  $("footer").filter((_, el) => !$(el).closest("article, blockquote, section").length).remove();
+  // A closed answer or tab that a button opens is part of the page. A closed window or menu is not.
+  const opens = new Set($("[aria-controls]").toArray().flatMap((el) => $(el).attr("aria-controls")!.split(/\s+/)));
+  $("[hidden], [aria-hidden=true], [style]").filter((_, el) => {
+    const { hidden, style = "", id = "", role = "", "aria-hidden": aria } = el.attribs;
+    const closed = (hidden !== undefined && hidden !== "until-found") || aria === "true" || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(style);
+    return closed && !(opens.has(id) && !/dialog|menu|listbox/.test(role));
+  }).remove();
+  $("svg").each((_, el) => void $(el).replaceWith($("<span>").text($(el).attr("aria-label") ?? $(el).children("title").text())));
+  const mains = $("main, [role=main]").filter((_, el) => !!$(el).text().trim() && !$(el).parents("main, [role=main]").length);
+  const root = mains.length && (mains.find("h1").length || !$("h1").length) ? mains : $("body");
+
+  const lines: string[] = [];
+  let line = "", mark = "", size = 0;
+  const put = (words: string) => {
+    const room = 2 * limit - size; // spaces that fall away later count too
+    const more = words.replace(/\s+/g, " ").slice(0, Math.max(0, room));
+    const part = /\s$/.test(line) ? more.trimStart() : more;
+    line += part;
+    size += part.length;
+  };
+  const end = () => {
+    const words = line.replace(/\s+/g, " ").trim();
+    if (words) {
+      lines.push(mark + words);
+      size += mark.length + 1;
+      mark = "";
+    }
+    line = "";
+  };
+  const start = (kind: string) => {
+    end();
+    mark = kind;
+  };
+  // Two words in elements side by side, like a name and a price, look apart on the page. Single letters are an effect.
+  const apart = (one?: Node, two?: Node) => !!one?.name && !!two?.name && [one, two].every((el) => edgeText(el, false, 9).trim().length > 1);
+  const textOf = (node: Node): string =>
+    node.type === "text" ? node.data ?? "" : (node.children ?? []).map((child, i, all) => (apart(all[i - 1], child) ? " " : "") + (child.name === "br" || BLOCKS.test(child.name ?? "") ? ` ${textOf(child)} ` : textOf(child))).join("");
+  const where = (href: string) => {
+    if (!URL.canParse(href, base)) return href;
+    const to = new URL(href, base);
+    return to.origin === new URL(url).origin && !to.pathname.startsWith("//") ? to.pathname + to.search + to.hash : to.href;
+  };
+  const read = (node: Node): void => {
+    if (size >= 2 * limit) return;
+    if (node.type === "text") put(node.data ?? "");
+    const { name, attribs: a = {}, children = [] } = node;
+    if (!name) return;
+    const inside = () => children.forEach((child, i) => {
+      if (apart(children[i - 1], child)) put(" ");
+      read(child);
+    });
+    const label = () => textOf(node).replace(/\s+/g, " ").trim() || a["aria-label"] || $(node as never).find("img[alt]").attr("alt") || a.alt || "";
+    if (/^h[1-6]$/.test(name)) start("#".repeat(Number(name[1])) + " ");
+    else if (name === "li") start("- ");
+    else if (name === "br" && mark) put(" ");
+    else if (name === "br" || BLOCKS.test(name)) end();
+    if (name === "a" && a.href && !/^\s*javascript:/i.test(a.href)) {
+      const words = label();
+      if (words) put(` [${words}](${where(a.href)}) `);
+    } else if (/^(a|button)$/.test(name) || (name === "input" && /^(submit|button|image)$/i.test(a.type ?? ""))) {
+      if (name !== "a" || a.href) put(` [button: ${label() || a.value || "no words"}] `);
+      else inside();
+    } else if (/^(input|select|textarea)$/.test(name)) {
+      const options = $(node as never).find("option");
+      const chosen = (options.filter("[selected]").length ? options.filter("[selected]") : options).first().text().trim();
+      const field = a["aria-label"] || a.placeholder || a.name || a.type || name;
+      if (!/^(hidden|checkbox|radio)$/i.test(a.type ?? "")) put(` (field: ${field}${chosen && `, set to ${chosen}`}) `);
+    } else if (name === "img") put(a.alt?.trim() ? ` (picture: ${a.alt.trim()}) ` : "");
+    else inside();
+    if (name === "td" || name === "th") put(" | ");
+    if (BLOCKS.test(name)) start("");
+  };
+  root.toArray().forEach((node) => read(node as unknown as Node));
+  end();
+  const all = lines.join("\n");
+  return { words: all.slice(0, limit), complete: size < 2 * limit && all.length <= limit };
+}
 
 /** The first (or last) characters of an element. Unclosed tags can hold the whole page, so never read all of it. */
 function edgeText(el: unknown, fromEnd = false, max = 130): string {
