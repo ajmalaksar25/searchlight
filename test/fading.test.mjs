@@ -412,6 +412,18 @@ test("90% among dated pages counts. Matching edits, fewer than five dates and un
   assert.deepEqual((await report()).sitemaps.findings, []);
 });
 
+test("the same sitemap at two addresses is reported once", async () => {
+  logout();
+  const dates = xml({ a: "2026-12-29", b: "2026-12-30" });
+  web({ [root]: "home", [root + "a"]: modified("2024-01-01"), [root + "b"]: modified("2024-01-01"),
+    [root + "robots.txt"]: `Sitemap: ${sitemap}\nSitemap: ${root}map.xml`, [sitemap]: dates, [root + "map.xml"]: dates });
+  await crawlSite(root, { reset: true });
+  const { sitemaps } = await report();
+  assert.equal(sitemaps.checked, 2);
+  assert.equal(sitemaps.totalFindings, 1);
+  assert.equal(sitemaps.findings[0].count, 2);
+});
+
 test("sitemap times may omit seconds and dates one day ahead allow for time zones", async () => {
   logout();
   web({ [root]: "home", [sitemap]: xml({ a: "2024-02-15T06:00+01:00", b: "2027-01-02", c: "2027-01-03" }) });
@@ -608,7 +620,7 @@ test("a moved page that keeps its clicks is not a loss", async () => {
   const { search } = await report();
   assert.equal(search.total, 0);
   assert.equal(search.largestFallsAmongOthers, undefined);
-  assert.match(search.otherPages, /from 8,300 to 8,300/);
+  assert.equal(search.otherPages, "All pages together went from 8,300 to 8,300 clicks.");
 });
 
 test("old addresses missing from the crawl are followed before their clicks count as lost", async () => {

@@ -29,6 +29,7 @@ function checkSitemaps(crawl: Crawl, previous: Crawl | null) {
   const maps = crawl.sitemapDates ?? [];
   const before = new Map(previous?.sitemapDates?.map((m) => [m.url, m]));
   let datedEntries = 0;
+  const said = new Set<string>(); // www and the bare domain often serve the same sitemap
   const findings = maps.flatMap(({ url, lastmod, readOn }) => {
     const old = before.get(url);
     const entries = Object.entries(lastmod).filter(([page]) => crawl.records[page]);
@@ -61,6 +62,9 @@ function checkSitemaps(crawl: Crawl, previous: Crawl | null) {
     return [...issues].flatMap(([reason, urls]) => {
       if (urls.length === 1 && new URL(urls[0]).pathname === "/") return [];
       for (const page of urls) dates.get(page)!.at(-1)!.suspect = true;
+      const same = [reason, ...urls.map((page) => page + " " + lastmod[page])].join("\n");
+      if (said.has(same)) return [];
+      said.add(same);
       return [{
         sitemap: url, readOn, reason, count: urls.length,
         examples: urls.slice(0, 3).map((page) => ({
@@ -334,7 +338,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     siteClicks: { before: main.clicks, now: now.clicks }, ...(mixed && { precedingSiteClicks: prior.clicks }), hostsLeftOut,
     ...await updateCaveat(mixed ? preceding.startDate : current.startDate, current.endDate, main.range),
     criteria: `At least ${MIN_CLICKS} clicks before and a loss of at least ${LARGE_CHANGE * 100}% or ${BIG_LOSS} clicks, and more than chance explains.`,
-    otherPages: `All other pages together went from ${other.before.toLocaleString("en")} to ${other.now.toLocaleString("en")} clicks.`,
+    otherPages: `All ${fallen.length ? "other " : ""}pages together went from ${other.before.toLocaleString("en")} to ${other.now.toLocaleString("en")} clicks.`,
     ...(small.length && { largestFallsAmongOthers: small.slice(0, 3) }),
     ...(recent.length && { recentFalls: {
       note: `${recent.length} page${recent.length === 1 ? " is" : "s are"} not below last year, but fell from the preceding 90 days. That can be the season.`,

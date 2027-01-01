@@ -30,6 +30,7 @@ async function site(pages) {
     res.writeHead(page === undefined ? 404 : 200, { "content-type": "text/html" });
     res.end(page ?? "missing");
   });
+  server.keepAliveTimeout = 60_000; // parsing a huge page can outlast the default of 5 s
   servers.push(server);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return `http://127.0.0.1:${server.address().port}/`;
