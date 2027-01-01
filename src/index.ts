@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseArgs } from "node:util";
 import { login, logout, hasToken, saveClientFile, TOKEN_PATH, scopes, grantedScopes, setupState } from "./auth.js";
 import { startServer } from "./server.js";
 import {
@@ -16,12 +17,15 @@ import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
 import { savePagespeedKey } from "./keys.js";
 import { installSkill } from "./skill-install.js";
+import { watchSite } from "./watch.js";
 
 const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 
 Usage:
   searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
                              audit host:example.com leaves out its other subdomains
+  searchlight watch <site>     Report new problems since the last watch [--max N] [--json]
+                             Exit 0 quiet, 2 needs attention, 1 failed
   searchlight login [file]     Sign in with Google (opens a browser). For Analytics too, pass
                              your own client_secret JSON file once (see: setup)
   searchlight logout           Remove the stored token
@@ -169,6 +173,28 @@ async function crawl(args: string[]): Promise<void> {
   }
 }
 
+async function watchCmd(args: string[]): Promise<void> {
+  const { positionals, values: { json, max } } = parseArgs({
+    args, allowPositionals: true, options: { json: { type: "boolean" }, max: { type: "string" } },
+  });
+  const maxPages = max === undefined ? undefined : Number(max);
+  if (positionals.length !== 1 || (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 5000))) {
+    throw new Error("Usage: searchlight watch <alias|siteUrl|host:example.com> [--max N] [--json]");
+  }
+  const siteUrl = resolveAlias(positionals[0]);
+  console.error(`Checking ${siteUrl}...`);
+  try {
+    const result = await watchSite(siteUrl, maxPages);
+    const lines = result.changes.map((c) => `${c.url}: ${c.from} -> ${c.to}. ${c.whatToDo}`);
+    console.log(json ? JSON.stringify(result, null, 2) : [result.headline, ...lines, result.caution, result.recovered].filter(Boolean).join("\n"));
+    process.exitCode = result.changes.length ? 2 : 0;
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    console.log(json ? JSON.stringify({ siteUrl, error }) : error);
+    process.exitCode = 1;
+  }
+}
+
 async function crawlSiteCmd(args: string[]): Promise<void> {
   const all = args.includes("--all");
   const reset = args.includes("--reset");
@@ -291,6 +317,9 @@ async function main(): Promise<void> {
       break;
     case "crawl-site":
       await crawlSiteCmd(argv.slice(1));
+      break;
+    case "watch":
+      await watchCmd(argv.slice(1));
       break;
     case "audit":
       await auditCmd(argv.slice(1));

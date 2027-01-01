@@ -115,17 +115,23 @@ export interface RuleChange {
 }
 
 /** Per rule, what changed from one crawl to another. Rules without an affected page in either are left out. */
-export function ruleChanges(siteUrl: string, before: Crawl, after: Crawl): RuleChange[] {
+export function pageRuleChanges(siteUrl: string, before: Crawl, after: Crawl) {
   const [was, now] = [before, after].map((crawl) => ({ crawl, rules: analyzeCrawl(siteUrl, crawl).rules }));
   const changes = compareCrawls(siteUrl, was, now);
   return [...now.rules.keys()].flatMap((rule) => {
     const count = { before: was.rules.get(rule)!.records.length, after: now.rules.get(rule)!.records.length };
     if (!count.before && !count.after) return [];
-    const c = changes(rule);
-    return [{ rule, ...count, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length,
-      ...(c.notCheckedBefore.length && { notCheckedBefore: c.notCheckedBefore.length }),
-      ...(c.notRecrawled.length && { notRecrawled: c.notRecrawled.length }) }];
+    const finding = now.rules.get(rule)!.finding ?? was.rules.get(rule)!.finding!;
+    return [{ rule, ...count, finding, ...changes(rule) }];
   });
+}
+
+export function ruleChanges(siteUrl: string, before: Crawl, after: Crawl): RuleChange[] {
+  return pageRuleChanges(siteUrl, before, after).map((c) => ({
+    rule: c.rule, before: c.before, after: c.after, fixed: c.fixed.length, new: c.new.length, stillOpen: c.stillOpen.length,
+    ...(c.notCheckedBefore.length && { notCheckedBefore: c.notCheckedBefore.length }),
+    ...(c.notRecrawled.length && { notRecrawled: c.notRecrawled.length }),
+  }));
 }
 
 /** The sites two crawls are about, also one that only the earlier crawl came across. Pages are counted in the later one. */

@@ -7,6 +7,7 @@ import {
   diffSnapshots,
 } from "../snapshot.js";
 import { updateCaveat } from "../ranking.js";
+import { watchSite } from "../watch.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
 /**
@@ -15,6 +16,29 @@ import { siteUrlOptional, type ToolModule } from "./shared.js";
  * plain-English what-changed report. Backed by src/snapshot.ts.
  */
 export const register: ToolModule = (server, ctx) => {
+  server.registerTool(
+    "watch_site",
+    {
+      title: "Watch a site for new SEO problems",
+      description:
+        "Run once now or schedule this tool in your AI app. Crawl the live site and compare with the previous watch. " +
+        "The first run saves a starting point. Later runs report new serious problems and what recovered. " +
+        "An empty changes list needs no alert. Works without Google. Signing in adds URL inspections (uses quota) " +
+        "and search clicks. Watch keeps its own history, separate from saved crawls and baselines.",
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        maxPages: z.number().int().min(1).max(5000).optional().describe("Maximum pages per run. Default 150."),
+      },
+    },
+    async ({ siteUrl, maxPages }) => {
+      try {
+        return ok(await watchSite(ctx.resolveSite(siteUrl).siteUrl, maxPages));
+      } catch (e) {
+        return fail(e);
+      }
+    },
+  );
+
   server.registerTool(
     "snapshot_baseline",
     {

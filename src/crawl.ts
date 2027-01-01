@@ -168,7 +168,7 @@ export function parseRobots(text: string): Robots {
   return { disallow, allow, sitemaps };
 }
 
-type RobotsMap = Record<string, { disallow: string[]; allow: string[] }>;
+type RobotsMap = Record<string, { disallow: string[]; allow: string[]; unknown?: true }>;
 
 function isDisallowed(url: string, robots: RobotsMap): boolean {
   const rules = robots[originOf(url)];
@@ -193,7 +193,9 @@ async function loadRobots(origin: string, robots: RobotsMap, budget?: AbortSigna
     return sitemaps;
   } catch (e) {
     // Version 0.3 kept the rules by host. A crawl it left half done must not lose them to one failed request.
-    if (!budget?.aborted) robots[origin] = robots[new URL(origin).host] ?? { disallow: [], allow: [] };
+    const code = (e as { status?: number }).status;
+    const known = code && code >= 400 && code < 500 && code !== 429;
+    if (!budget?.aborted) robots[origin] = robots[new URL(origin).host] ?? { disallow: [], allow: [], ...(!known && { unknown: true }) };
     throw e;
   }
 }
@@ -541,7 +543,7 @@ export interface CrawlOptions {
 const seedUrl = (s: Seed) => (s.kind === "sitemap" ? s.url : s.kind === "robots" ? `${s.origin}/robots.txt` : "Search Console");
 
 /** Save the remaining sitemap files as well as the pages they supplied. */
-async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal) {
+async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal, watchUrls?: string[]) {
   const pending = state.pendingSeeds;
   if (!pending?.length) return;
   const seeds = new Set(state.frontier.map((item) => item.url));
@@ -589,11 +591,12 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
     }
     pending.shift();
   }
+  // Revisit watched pages even if the link or sitemap that led to them has disappeared.
+  for (const url of watchUrls ?? []) seeds.add(url);
   state.frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
 }
 
-/** Advance (or start) the crawl by up to maxPages this run. Resumable across calls. */
-export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promise<CrawlProgress> {
+async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[]) {
   const budget = opts.timeBudgetMs === undefined ? undefined : AbortSignal.timeout(opts.timeBudgetMs);
   const maxPages = Math.max(1, Math.min(opts.maxPages ?? DEFAULT_MAX_PAGES, CRAWL_CAP));
   const inSite = boundaryFor(siteUrl);
@@ -614,7 +617,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     seededThisRun = true;
   }
   const waitingFor = !seededThisRun && state.pendingSeeds?.length ? seedUrl(state.pendingSeeds[0]) : null;
-  await seedCrawl(siteUrl, state, inSite, budget);
+  await seedCrawl(siteUrl, state, inSite, budget, watchUrls);
   state.stalled = budget?.aborted && state.pendingSeeds?.length && seedUrl(state.pendingSeeds[0]) === waitingFor ? (state.stalled ?? 0) + 1 : 0;
   state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url]);
   const queued = new Set(state.frontier.map((f) => f.url));
@@ -661,9 +664,12 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     state.frontier.unshift(...batch.filter((_, i) => !results[i]));
     for (const [i, rec] of results.entries()) {
       if (!rec) continue;
-      // One dropped connection says little about a page: ask once more, after all the others.
-      if (rec.error && !batch[i].again) {
-        state.frontier.push({ ...batch[i], again: true });
+      // Watch must confirm even an HTTP failure before this run reaches its page limit.
+      const failed = !rec.status || rec.status >= 400 || (rec.finalStatus ?? 0) >= 400 || rec.redirectLoop;
+      if (!batch[i].again && (rec.error || (watchUrls && failed))) {
+        const retry = { ...batch[i], again: true as const };
+        if (watchUrls) state.frontier.unshift(retry);
+        else state.frontier.push(retry);
         continue;
       }
       queued.delete(rec.url);
@@ -699,6 +705,19 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   const silent = allRead ? Object.values(state.images ?? {}).filter((answer) => answer?.noAnswer).length : 0;
   state.done = allRead && !imagesLeft;
   state.lastRunAt = new Date().toISOString();
+  return { state, cache, skipped, capped, imagesLeft, silent, seededThisRun, crawledThisRun, errors, timedOut: budget?.aborted };
+}
+
+/** A fresh, in-memory crawl. Even a stopped watch cannot replace a saved crawl or its queue. */
+export async function watchCrawl(siteUrl: string, maxPages: number, urls: string[]) {
+  const { state, cache, skipped, capped } = await runCrawl(siteUrl, { reset: true, maxPages }, urls);
+  const unknownRobots = Object.keys(state.robots).filter((origin) => state.robots[origin].unknown);
+  return { records: cache, blocked: [...skipped], unknownRobots, done: state.done && !capped, crawledAt: state.lastRunAt, images: state.images };
+}
+
+/** Advance (or start) the crawl by up to maxPages this run. Resumable across calls. */
+export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promise<CrawlProgress> {
+  const { state, cache, skipped, capped, imagesLeft, silent, seededThisRun, crawledThisRun, errors, timedOut } = await runCrawl(siteUrl, opts);
   if (opts.reset) keepPrevious(siteUrl);
   writeSiteJson(siteUrl, "crawl.json", cache);
   writeSiteJson(siteUrl, "crawl-state.json", state);
@@ -731,7 +750,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
       ? [`Crawl complete — ${Object.keys(cache).length} pages.`, ...(state.leftOut ?? []), ...(silent ? [`${silent} image${silent === 1 ? "" : "s"} did not answer in time, so nothing is known about ${silent === 1 ? "it" : "them"}.`] : [])].join(" ")
       : state.stalled
       ? `No progress: ${seedUrl(state.pendingSeeds![0])} takes longer to load than this call allows. Call crawl_site again with a larger timeBudgetSeconds (up to 50).`
-      : `${budget?.aborted ? "Time limit reached. " : ""}Progress saved. Call crawl_site again to continue: ` +
+      : `${timedOut ? "Time limit reached. " : ""}Progress saved. Call crawl_site again to continue: ` +
         `${state.frontier.length} page${state.frontier.length === 1 ? "" : "s"} left${state.pendingSeeds?.length ? " so far. Still discovering URLs" : ""}.`,
   };
 }

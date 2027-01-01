@@ -82,6 +82,7 @@ test("server registers the Phase-1 tool surface and keeps stdout clean", async (
     "snapshot_baseline",
     "list_snapshots",
     "progress_report",
+    "watch_site",
     "crawl_site",
     "site_audit",
     "export_report",
