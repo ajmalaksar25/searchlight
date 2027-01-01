@@ -80,9 +80,11 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
   QAPage: ["mainEntity"],
 };
 
-/** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow. */
+/** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow, and a page past its `unavailable_after` is out too. */
 export function hasRobotsDirective(value: string, directive: "noindex" | "nofollow"): boolean {
-  return value.includes(directive) || /(^|,)\s*none\s*(,|$)/.test(value);
+  if (new RegExp(`(^|[\\s,;])${directive}(?=[\\s,;]|$)|(^|,)\\s*none\\s*(?=,|$)`, "i").test(value)) return true;
+  const end = /unavailable_after\s*:\s*([^,]+(?:,\s*\d[^,]*)?)/i.exec(value)?.[1]; // "Fri, 25 Jun 2010 15:00:00 GMT" has a comma of its own
+  return directive === "noindex" && !!end && Date.parse(end.trim()) < Date.now();
 }
 
 /** The part of an X-Robots-Tag header Google obeys: a rule after another crawler's name ("bingbot: noindex") is not for Google. */
@@ -499,7 +501,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   // --- robots noindex (meta OR X-Robots-Tag header) ---
   if (sig.noindex) {
     const src = hasRobotsDirective(sig.metaRobots ?? "", "noindex") ? `meta robots = "${sig.metaRobots}"` : `X-Robots-Tag = "${sig.xRobotsTag}"`;
-    add("critical", "robots:noindex", "This page has a 'noindex' instruction", "A noindex instruction tells Google to keep this page out of search entirely.", "Remove the noindex if you want this page to rank.", src);
+    add("critical", "robots:noindex", "This page tells Google to leave it out", "A noindex instruction, or an unavailable_after date that has passed, keeps the page out of search entirely.", "Remove it if you want this page to rank.", src);
   }
 
   if (!sig.noindex && hidesFromAi(sig)) {

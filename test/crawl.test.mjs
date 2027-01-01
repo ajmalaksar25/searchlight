@@ -157,6 +157,14 @@ test("robots rules: `$` anchors the last match, and wildcards count towards rule
   assert.equal(robotsBlocks("/page.htm", ["/*.htm"], ["/page"]), true);
 });
 
+test("robots rules: the same path in another spelling, and a crawler's name with a version", async () => {
+  for (const [rule, path] of [["/café", "/caf%C3%A9"], ["/caf%c3%a9", "/caf%C3%A9"], ["/a%7Eb", "/a~b"], ["/a b", "/a%20b"]]) assert.equal(robotsBlocks(path, [rule]), true, rule);
+  assert.equal(robotsBlocks("/a/b", ["/a%2Fb"]), false, "an encoded slash is not a slash");
+  const { blockedCrawlers } = await import("../dist/aicrawlers.js");
+  for (const name of ["Googlebot*", "Googlebot/1.2"]) assert.equal(blockedCrawlers(`User-agent: *\nDisallow: /\n\nUser-agent: ${name}\nAllow: /`).googleBlocked, false, name);
+  assert.equal(blockedCrawlers("User-agent: *\nAllow: /\n\nUser-agent: Googlebot-News\nDisallow: /").googleBlocked, false);
+});
+
 test("links resolve against <base href>", () => {
   const sig = analyzeHtml('<base href="/"><a href="about">a</a>', { url: "https://x.com/blog/post" });
   assert.deepEqual(sig.links, ["https://x.com/about"]);

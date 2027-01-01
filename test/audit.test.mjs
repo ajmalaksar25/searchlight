@@ -54,6 +54,13 @@ test("a rule for another crawler is not read as one for Google", async () => {
   assert.equal(rulesForGoogle(null), null);
 });
 
+test("noindex counts as a whole word, and so does an end date that has passed", async () => {
+  const { hasRobotsDirective } = await import("../dist/audit.js");
+  for (const out of ["noindex", "nofollow, noindex", "noindex nofollow", "none", "unavailable_after: 2020-09-21", "max-snippet:5, unavailable_after: Fri, 25 Jun 2010 15:00:00 GMT"]) assert.equal(hasRobotsDirective(out, "noindex"), true, out);
+  for (const fine of ["", "x-noindex-suffix", "max-image-preview: none", "unavailable_after: 2999-01-01", "unavailable_after: some day"]) assert.equal(hasRobotsDirective(fine, "noindex"), false, fine);
+  assert.equal(hasRobotsDirective("unavailable_after: 2020-09-21", "nofollow"), false);
+});
+
 test("a page whose text is added by scripts is named, without judging what was not received", async () => {
   const shell = '<title>Pottery classes for beginners</title><meta name="description" content="d"><div id="root"></div><script type="module" src="/a.js"></script>';
   const text = "<p>" + "clay ".repeat(20) + "</p>";
