@@ -212,7 +212,8 @@ export function parseRobotsGroups(text: string): Record<string, { disallow: stri
         current = [];
         sawDirective = false;
       }
-      const ua = val.toLowerCase();
+      // Only the name counts: Googlebot/2.1 and Googlebot* are Googlebot.
+      const ua = val.startsWith("*") ? "*" : val.match(/^[a-z_-]*/i)![0].toLowerCase();
       current.push(ua);
       groups[ua] ??= { disallow: [], allow: [] };
     } else if (field === "disallow" && current.length) {
@@ -226,12 +227,23 @@ export function parseRobotsGroups(text: string): Record<string, { disallow: stri
   return groups;
 }
 
+/** One spelling for a path: letters outside plain ASCII as %XX, in capitals, and nothing written as %XX that needn't be. */
+function spell(path: string): string {
+  return path
+    .replace(/%[0-9a-f]{2}/gi, (code) => {
+      const sign = String.fromCharCode(parseInt(code.slice(1), 16));
+      return /[\w.~-]/.test(sign) ? sign : code.toUpperCase();
+    })
+    .replace(/[^\x21-\x7e]+/g, encodeURIComponent);
+}
+
 /** True if robots.txt blocks `path`. Longest-match wins; Allow wins ties (Google's rule). */
 export function robotsBlocks(path: string, disallow: string[], allow: string[] = []): boolean {
   let d = -1;
   let a = -1;
-  for (const r of disallow) d = Math.max(d, robotsMatchLen(path, r));
-  for (const r of allow) a = Math.max(a, robotsMatchLen(path, r));
+  const asked = spell(path);
+  for (const r of disallow) d = Math.max(d, robotsMatchLen(asked, spell(r)));
+  for (const r of allow) a = Math.max(a, robotsMatchLen(asked, spell(r)));
   if (d < 0) return false; // nothing disallows it
   return a < d; // blocked only if no equal-or-more-specific Allow
 }
