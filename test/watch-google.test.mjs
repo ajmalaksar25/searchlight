@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import google from "../test-support/fake-google.cjs";
 import { account, call, full, web } from "../test-support/one-site.mjs";
 
 const { quotaUsedToday } = await import("../dist/cache.js");
@@ -33,10 +34,12 @@ test("Google going silent does not lose the last inspection. Only the cause is r
   pages[u + "dead"] = { status: 410 };
   const alert = await watch(site);
   const urls = alert.changes.flatMap((g) => g.pages.map((p) => p.url));
-  assert.equal(urls.length, 4);
-  assert.equal(new Set(urls).size, 4);
+  assert.equal(urls.length, 3);
+  assert.equal(new Set(urls).size, 3);
   assert.deepEqual(alert.changes.find((g) => g.rule === "index:dropped").pages.map((p) => p.url), [u + "shop"]);
   assert.ok(calls.filter(({ body }) => body?.inspectionUrl).every(({ body }) => body.siteUrl === "sc-domain:inspect.test"));
+  const later = await watch(site);
+  assert.deepEqual(later.changes.flatMap((g) => g.pages.map((p) => p.url)), [u + "other"]);
   state = "on";
   assert.match((await watch(site)).recovered, /shop/);
 });
@@ -60,6 +63,9 @@ test("www, HTTPS and a trailing slash keep a page's noindex history. A redirect 
   assert.deepEqual(r.changes.map((g) => g.rule), ["status:4xx", "index:noindex"]);
   assert.match(r.changes[0].pages[0].to, /redirect.*not found \(404\)/);
   assert.equal(r.changes[1].pages[0].url, w + "shop/");
+  const drop = await watch("host:move.test");
+  assert.deepEqual(drop.changes.map((g) => g.rule), ["index:dropped"]);
+  assert.equal(drop.changes[0].pages[0].url, w + "ok");
   assert.deepEqual((await watch("host:move.test")).changes, []);
 });
 
@@ -120,4 +126,89 @@ test("a slow inspection does not hold up the next 499 and no run spends more tha
   assert.equal(calls, 500);
   assert.equal(quotaUsedToday(u), 500);
   assert.match(report.notChecked, /indexing.*5 pages/);
+});
+
+test("a stalled inspection and stalled analytics time out separately, leaving other answers intact", async (t) => {
+  const u = "https://slow.test/";
+  web({ [u]: full(link("a")), [u + "a"]: full() });
+  let stall = false;
+  account([u], (url, body) => {
+    if (stall && (body?.inspectionUrl === u || body?.startDate)) return new Promise(() => {});
+    if (body?.inspectionUrl) return pass(!stall);
+  });
+  await watch(u);
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms === 20000 ? 10 : ms, ...args));
+  stall = true;
+  const r = await Promise.race([watch(u), new Promise((resolve) => timer(resolve, 500, {}))]);
+  assert.match(r.notChecked, /time ran out/i);
+  assert.match(r.notChecked, /Google clicks/);
+  assert.equal(r.changes[0].pages[0].url, u + "a");
+});
+
+test("a new sign-in has its own history and property, refreshing an access token keeps it", async () => {
+  const u = "https://switch.test/";
+  const site = "host:switch.test";
+  const pages = { [u]: full() };
+  web(pages);
+  account(["sc-domain:switch.test"], () => undefined);
+  await watch(site);
+  pages[u] += noindex;
+  google.signIn({ access_token: "other", refresh_token: "other" });
+  const calls = account([]);
+  const fresh = await watch(site);
+  assert.match(fresh.headline, /starting point/i);
+  assert.match(fresh.notChecked, /no permission/i);
+  assert.ok(calls.some(({ url }) => url.endsWith("/sites")));
+  google.signIn({ access_token: "refreshed", refresh_token: "r" });
+  assert.equal((await watch(site)).changes[0].rule, "index:noindex");
+});
+
+test("inspections start with open issues then rotate through the oldest answers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://rotate.test/";
+  const names = Array.from({ length: 502 }, (_, i) => String(i));
+  web({ [u]: full(names.map(link).join("")), ...Object.fromEntries(names.map((n) => [u + n, full()])) });
+  const inspected = [];
+  let drop = false;
+  account([u], (url, body) => {
+    if (!body?.inspectionUrl) return;
+    inspected.push(body.inspectionUrl);
+    return pass(!drop || body.inspectionUrl !== u + "12");
+  });
+  await watch(u, 503);
+  assert.equal(inspected.length, 500);
+  const first = new Set(inspected.splice(0));
+  drop = true;
+  t.mock.timers.tick(86400000);
+  await watch(u, 503);
+  assert.ok(inspected.slice(0, 3).every((url) => !first.has(url)));
+  assert.equal(new Set([...first, ...inspected]).size, 503);
+  inspected.length = 0;
+  t.mock.timers.tick(86400000);
+  await watch(u, 503);
+  assert.equal(inspected[0], u + "12");
+});
+
+for (const stale of [true, false]) test("uncollected results after " + (stale ? "a day" : "changing maxPages") + " carry a date and start a fresh check", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://background-" + stale + ".test/";
+  const pages = { [u]: full(link("shop")), [u + "shop"]: full() };
+  const requests = web(pages);
+  await watch(u);
+  pages[u] += noindex;
+  const timer = globalThis.setTimeout;
+  const clock = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms >= 40000 ? 0 : ms, ...args));
+  assert.match((await watch(u)).headline, /Still checking/);
+  clock.mock.restore();
+  await new Promise((resolve) => timer(resolve, 100));
+  pages[u] = full(link("shop"));
+  requests.length = 0;
+  if (stale) t.mock.timers.tick(25 * 3600000);
+  const r = await watch(u, stale ? undefined : 1);
+  assert.ok(requests.includes(u));
+  assert.match(JSON.stringify(r.changes), /2027-01-01/);
+  assert.equal(r.changes[0].rule, "index:noindex");
+  assert.match(r.recovered, /solved/i);
+  if (!stale) assert.match(r.headline, /Checked 1 page/);
 });

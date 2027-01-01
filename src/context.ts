@@ -18,6 +18,7 @@ export interface ResolvedSite {
  * state with a config.json fallback rather than relying on protocol sessions.
  */
 export class ToolContext {
+  readonly watchReplies = new Map<string | number, { text: string; delivered: () => void }>();
   /** Session active site (set via the use_site tool). Resolved siteUrl. */
   private activeSite: string | undefined;
 

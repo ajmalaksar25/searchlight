@@ -37,7 +37,7 @@ test("signed out CLI watches an alias across processes, with results on stdout a
   assert.deepEqual(JSON.parse(first.stdout).changes, []);
   const quiet = await run();
   assert.equal(quiet.code, 0);
-  assert.match(quiet.stdout, /^No new issues for [^\n]+\.\r?\nNot checked this time: Google clicks and indexing\.$/);
+  assert.match(quiet.stdout, /^No new issues for [^\n]+\. Not checked this time: Google clicks and indexing \(not signed in\)\.$/);
   directive = '<meta name="robots" content="noindex">';
   const alert = await run();
   assert.equal(alert.code, 2);

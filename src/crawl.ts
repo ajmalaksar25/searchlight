@@ -543,7 +543,7 @@ export interface CrawlOptions {
 const seedUrl = (s: Seed) => (s.kind === "sitemap" ? s.url : s.kind === "robots" ? `${s.origin}/robots.txt` : "Search Console");
 
 /** Save the remaining sitemap files as well as the pages they supplied. */
-async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal) {
+async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal, onError?: (e: unknown) => void) {
   const pending = state.pendingSeeds;
   if (!pending?.length) return;
   const seeds = new Set(state.frontier.map((item) => item.url));
@@ -572,7 +572,7 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
     } else if (seed.kind === "google") {
       const sitemaps = new Set<string>();
       // A Google client may still be signing in when the HTTP request is cancelled.
-      const request = collectCandidates(siteUrl, sitemaps, budget).catch(() => []);
+      const request = collectCandidates(siteUrl, sitemaps, budget, [], onError).catch(() => []);
       const candidates = await (budget ? Promise.race([
         request,
         new Promise<string[]>((resolve) => budget.addEventListener("abort", () => resolve([]), { once: true })),
@@ -594,7 +594,7 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
   state.frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
 }
 
-async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[]) {
+async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[], onError?: (e: unknown) => void) {
   const budget = opts.timeBudgetMs === undefined ? undefined : AbortSignal.timeout(opts.timeBudgetMs);
   const maxPages = Math.max(1, Math.min(opts.maxPages ?? DEFAULT_MAX_PAGES, CRAWL_CAP));
   const inSite = boundaryFor(siteUrl);
@@ -608,7 +608,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   if (!state || !state.seededAt) {
     const origins = originsFor(siteUrl);
     const pendingSeeds: Seed[] = origins.map((origin) => ({ kind: "robots", origin }));
-    pendingSeeds.push({ kind: "google" });
+    if (!watchUrls || onError) pendingSeeds.push({ kind: "google" });
     const frontier = watchUrls
       ? [siteDomainName(siteUrl) ? origins[0] + "/" : siteUrl, ...watchUrls].map((url) => ({ url, depth: 0 }))
       : siteDomainName(siteUrl) ? [] : [{ url: siteUrl, depth: 0 }];
@@ -617,7 +617,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
     seededThisRun = true;
   }
   const waitingFor = !seededThisRun && state.pendingSeeds?.length ? seedUrl(state.pendingSeeds[0]) : null;
-  await seedCrawl(siteUrl, state, inSite, budget);
+  await seedCrawl(siteUrl, state, inSite, budget, onError);
   state.stalled = budget?.aborted && state.pendingSeeds?.length && seedUrl(state.pendingSeeds[0]) === waitingFor ? (state.stalled ?? 0) + 1 : 0;
   state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url]);
   const queued = new Set(state.frontier.map((f) => f.url));
@@ -722,8 +722,8 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
 }
 
 /** A fresh, in-memory crawl. Even a stopped watch cannot replace a saved crawl or its queue. */
-export async function watchCrawl(siteUrl: string, maxPages: number, urls: string[]) {
-  const { state, cache, skipped, capped } = await runCrawl(siteUrl, { reset: true, maxPages }, urls);
+export async function watchCrawl(siteUrl: string, maxPages: number, urls: string[], onError?: (e: unknown) => void) {
+  const { state, cache, skipped, capped } = await runCrawl(siteUrl, { reset: true, maxPages }, urls, onError);
   return { records: Object.values(cache), blocked: skipped, robots: state.robots, done: state.done && !capped };
 }
 

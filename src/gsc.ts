@@ -1,5 +1,5 @@
 import type { searchconsole_v1 } from "@googleapis/searchconsole";
-import { getAuthClient } from "./auth.js";
+import { accountKey, getAuthClient } from "./auth.js";
 import { round } from "./util/result.js";
 import { boundaryFor, oneHost, urlHost } from "./util/web.js";
 
@@ -21,12 +21,13 @@ const found = new Map<string, { at: number; property: string }>();
  * property that contains it. A URL-prefix property will not do: it holds one spelling of the address, so the visits to
  * the other one would be missing without a word.
  */
-export async function propertyFor(siteUrl: string): Promise<string> {
+export async function propertyFor(siteUrl: string, signal?: AbortSignal): Promise<string> {
   const host = oneHost(siteUrl);
   if (!host) return siteUrl;
-  const hit = found.get(siteUrl);
+  const key = accountKey() + ":" + siteUrl;
+  const hit = found.get(key);
   if (hit && Date.now() - hit.at < PROPERTY_TTL_MS) return hit.property;
-  const res = await (await gscClient()).sites.list();
+  const res = await (await gscClient()).sites.list({}, { signal });
   const mine = (res.data.siteEntry ?? []).filter((s) => s.siteUrl && s.permissionLevel !== "siteUnverifiedUser").map((s) => s.siteUrl!);
   const [property] = mine
     .filter((p) => p.startsWith("sc-domain:") && `.${host}`.endsWith("." + urlHost(p.slice("sc-domain:".length))))
@@ -37,7 +38,7 @@ export async function propertyFor(siteUrl: string): Promise<string> {
       ? `"${siteUrl}" needs a domain property in Search Console, and this account has only ${prefixes.join(" and ")}, which each count one spelling of the address. Use one of those as siteUrl, or add the domain property.`
       : `No Search Console property of this account contains ${host}. Call list_sites to see which ones it has.`);
   }
-  found.set(siteUrl, { at: Date.now(), property });
+  found.set(key, { at: Date.now(), property });
   return property;
 }
 
@@ -50,7 +51,7 @@ export function assertOnSite(siteUrl: string, url: string): void {
 /** The sitemaps submitted for a site. Those of its neighbours on the same property are left out. */
 export async function submittedSitemaps(siteUrl: string, signal?: AbortSignal): Promise<searchconsole_v1.Schema$WmxSitemap[]> {
   const gsc = await gscClient();
-  const res = await gsc.sitemaps.list({ siteUrl: await propertyFor(siteUrl) }, { signal });
+  const res = await gsc.sitemaps.list({ siteUrl: await propertyFor(siteUrl, signal) }, { signal });
   const all = res.data.sitemap ?? [];
   return oneHost(siteUrl) ? all.filter((s) => s.path && boundaryFor(siteUrl)(s.path)) : all;
 }
@@ -72,9 +73,9 @@ export function lastDays(n: number): { startDate: string; endDate: string } {
  * The last day Search Console has finished counting for a site: usually 2 days ago, sometimes longer. Without this, days
  * Google is still working on would read as days without visitors.
  */
-export async function latestFinalDay(siteUrl: string, requireAnswer = false): Promise<string> {
+export async function latestFinalDay(siteUrl: string, requireAnswer = false, signal?: AbortSignal): Promise<string> {
   const usual = daysAgo(2);
-  const data = await runSearchAnalytics({ siteUrl, startDate: daysAgo(9), endDate: daysAgo(0), dimensions: ["date"], dataState: "all" }).catch((e) => {
+  const data = await runSearchAnalytics({ siteUrl, startDate: daysAgo(9), endDate: daysAgo(0), dimensions: ["date"], dataState: "all" }, signal).catch((e) => {
     if (requireAnswer) throw e;
     return null;
   });
@@ -196,18 +197,32 @@ export async function runSearchAnalytics(
       },
     ];
   }
-  const res = await gsc.searchanalytics.query({ siteUrl: await propertyFor(args.siteUrl), requestBody }, { signal });
+  const res = await gsc.searchanalytics.query({ siteUrl: await propertyFor(args.siteUrl, signal), requestBody }, { signal });
   return res.data;
 }
 
 const MAX_ROWS = 25000; // the most Search Console returns per request
 
+// Signing in can stall even before the HTTP client starts listening for cancellation.
+export async function googleDeadline<T>(request: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Time ran out")), 20_000);
+  try {
+    return await Promise.race([request(controller.signal), new Promise<never>((_, reject) => {
+      controller.signal.onabort = () => reject(controller.signal.reason);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Every row of a query, read page by page. */
-export async function allSearchRows(args: Omit<SearchAnalyticsArgs, "rowLimit" | "startRow">, signal?: AbortSignal): Promise<AnalyticsRow[]> {
+export async function allSearchRows(args: Omit<SearchAnalyticsArgs, "rowLimit" | "startRow">, signal?: AbortSignal, timed = false): Promise<AnalyticsRow[]> {
   const rows: AnalyticsRow[] = [];
   for (;;) {
     signal?.throwIfAborted();
-    const page = (await runSearchAnalytics({ ...args, rowLimit: MAX_ROWS, startRow: rows.length }, signal)).rows ?? [];
+    const request = (s?: AbortSignal) => runSearchAnalytics({ ...args, rowLimit: MAX_ROWS, startRow: rows.length }, s);
+    const page = (await (timed ? googleDeadline(request) : request(signal))).rows ?? [];
     rows.push(...page);
     if (page.length < MAX_ROWS) return rows;
   }

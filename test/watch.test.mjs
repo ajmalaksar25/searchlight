@@ -12,7 +12,11 @@ const noindex = '<meta name="robots" content="noindex">';
 const redirect = (location) => ({ status: 301, headers: { location } });
 const link = (name) => `<a href="/${name}">${name}</a>`;
 const week = 7 * 86400000;
-const stateFile = (u) => path.join(siteDir(u), "watch", "state.json");
+const stateFile = (u) => {
+  const dir = path.join(siteDir(u), "watch");
+  const account = fs.readdirSync(dir, { withFileTypes: true }).find((entry) => entry.isDirectory());
+  return path.join(dir, account?.name ?? "", "state.json");
+};
 const rules = (r) => r.changes.map((g) => g.rule);
 
 test("a sample and a refusal do not erase the last answer or the date a problem opened", async (t) => {
@@ -60,7 +64,7 @@ test("groups real problems, shows five examples and names only the pages that re
   pages[u + "loop"] = redirect("/loop");
   pages[u + "moved"] = redirect("/");
   const alert = await watch(u);
-  assert.deepEqual(rules(alert), ["redirect:loop", "status:4xx", "robots:blocked", "redirect:away"]);
+  assert.deepEqual(rules(alert), ["redirect:loop", "status:4xx", "robots:blocked"]);
   const broken = alert.changes[1];
   assert.equal(broken.count, 7);
   assert.equal(broken.pages.length, 5);
@@ -69,7 +73,7 @@ test("groups real problems, shows five examples and names only the pages that re
   for (const n of names.slice(0, 7)) pages[u + n] = full();
   const fixed = await watch(u);
   assert.equal(fixed.recovered.match(/https:/g).length, 5);
-  assert.match(fixed.stillOpen, /3/);
+  assert.match(fixed.stillOpen, /2.*(loop|block)/);
 });
 
 test("robots.txt has to fail twice. A missing file lifts a block, a silent one proves nothing", async () => {
@@ -106,7 +110,7 @@ test("watched pages beat new sitemap entries, the home page goes first, and imag
   assert.deepEqual(asked.filter((s) => !s.endsWith(".xml") && !s.endsWith(".txt")), [u, u + "shop"]);
 });
 
-test("retry after the other pages, including at the page limit. Stop revisiting gone pages after four weeks", async (t) => {
+test("retry after the other pages, including at the page limit. Keep checking a page that still fails", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
   const u = "https://retry.test/";
   const pages = { [u]: full(link("a") + link("b")), [u + "a"]: full(), [u + "b"]: full(link("c")), [u + "c"]: full() };
@@ -129,9 +133,13 @@ test("retry after the other pages, including at the page limit. Stop revisiting 
   for (let i = 1; i <= 5; i++) {
     t.mock.timers.tick(week);
     requests.length = 0;
-    await watch(u);
-    assert.equal(requests.includes(u + "a"), i <= 4);
+    const repeat = await watch(u);
+    assert.ok(requests.includes(u + "a"));
+    assert.match(repeat.stillOpen, /retry.test\/a/);
+    assert.deepEqual(repeat.changes, []);
   }
+  pages[u + "a"] = full();
+  assert.match((await watch(u)).recovered, /solved.*retry.test\/a/i);
 });
 
 test("failed runs leave the watch state, baselines, and a half-finished crawl intact", async () => {
@@ -177,4 +185,96 @@ test("damaged state falls back to the previous file. Two invalid versions start 
   assert.match(reset.headline, /could not read|damaged|older/i);
   assert.match(reset.headline, /starting point/);
   assert.deepEqual(reset.changes, []);
+});
+
+test("new bad pages, a different failure, and independent checks survive across weeks", async () => {
+  const u = "https://new.test/";
+  const pages = { [u]: full(link("blocked")), [u + "blocked"]: full() };
+  web(pages);
+  await watch(u);
+  pages[u] += link("hidden") + link("bad");
+  pages[u + "robots.txt"] = blocked("/blocked");
+  pages[u + "hidden"] = full(noindex);
+  pages[u + "bad"] = { status: 503 };
+  assert.deepEqual(rules(await watch(u)), ["status:5xx", "robots:blocked", "index:noindex"]);
+  pages[u + "bad"] = { status: 404 };
+  delete pages[u + "robots.txt"];
+  pages[u + "blocked"] = full(noindex);
+  const change = await watch(u);
+  assert.deepEqual(rules(change), ["status:4xx", "index:noindex"]);
+  assert.match(change.changes[0].pages[0].from, /503/);
+  assert.equal(change.changes[1].pages[0].url, u + "blocked");
+  assert.match(change.recovered, /blocked/);
+  assert.deepEqual((await watch(u)).changes, []);
+});
+
+test("a move to a working page is quiet, a group of new redirects to the home page is not", async () => {
+  const u = "https://move-group.test/";
+  const names = ["a", "b", "c", "old"];
+  const pages = { [u]: full(names.map(link).join("")) };
+  for (const n of names) pages[u + n] = full();
+  web(pages);
+  await watch(u);
+  pages[u + "old"] = redirect("/new");
+  pages[u + "new"] = full();
+  assert.deepEqual((await watch(u)).changes, []);
+  for (const n of names.slice(0, 3)) pages[u + n] = redirect("/");
+  const r = await watch(u);
+  assert.equal(r.changes[0].count, 3);
+  assert.match(r.changes[0].title, /home page/i);
+  assert.deepEqual((await watch(u)).changes, []);
+});
+
+test("still open lists five addresses and a count. Linked failures do not expire", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://keep.test/";
+  const names = ["a", "b", "c", "d", "e", "f", "g"];
+  const pages = { [u]: full(names.map(link).join("")) };
+  for (const n of names) pages[u + n] = full();
+  web(pages);
+  await watch(u);
+  for (const n of names) pages[u + n] = { status: 404 };
+  await watch(u);
+  t.mock.timers.tick(week * 54);
+  const open = await watch(u);
+  assert.equal(open.stillOpen.match(/https:/g).length, 5);
+  assert.match(open.stillOpen, /2 more/);
+  assert.match(open.stillOpen, /2027-01-01/);
+});
+
+test("202, 204 and 304 name the unchecked address and the reason, without losing the finding", async () => {
+  const u = "https://empty.test/";
+  const pages = { [u]: full(link("shop")), [u + "shop"]: full() };
+  web(pages);
+  const fetch = globalThis.fetch;
+  let status;
+  globalThis.fetch = (url, opts) => status && url === u + "shop" ? new Response(null, { status }) : fetch(url, opts);
+  await watch(u);
+  pages[u + "shop"] += noindex;
+  await watch(u);
+  for (status of [202, 204, 304]) {
+    const r = await watch(u);
+    assert.match(r.notChecked, /empty.test\/shop/);
+    assert.match(r.notChecked, new RegExp(String(status)));
+    assert.match(r.stillOpen, /shop/);
+  }
+});
+
+test("blocked and year-old unseen addresses cannot displace a new page. The state limit is visible", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://limit.test/";
+  const pages = { [u]: full(link("older")), [u + "older"]: full(), [u + "robots.txt"]: blocked("/private") };
+  web(pages);
+  await watch(u);
+  t.mock.timers.tick(week * 54);
+  pages[u] = full(Array.from({ length: 5002 }, (_, i) => link("private/" + i)).join("") + link("new"));
+  pages[u + "new"] = full(noindex);
+  const result = await watch(u, 2);
+  assert.equal(result.changes[0].pages[0].url, u + "new");
+  const state = JSON.parse(fs.readFileSync(stateFile(u)));
+  assert.ok(Object.keys(state.pages).length <= 2);
+  const page = Object.values(state.pages)[0];
+  for (let i = 0; i < 4998; i++) state.pages["limit.test/" + i] = { ...page, url: u + i };
+  fs.writeFileSync(stateFile(u), JSON.stringify(state));
+  assert.match(JSON.stringify(await watch(u, 2)), /limit of 5000|5000.page limit/i);
 });

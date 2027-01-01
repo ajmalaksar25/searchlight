@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 import { URL } from "node:url";
 import fs from "node:fs";
@@ -74,6 +74,14 @@ function readToken(): string | null {
 
 export function hasToken(): boolean {
   return readToken() !== null;
+}
+
+// Search Console grants no profile scope. Separate sign-ins without saving identifying details.
+export function accountKey(): string {
+  const raw = readToken();
+  if (!raw) return "anonymous";
+  const token = JSON.parse(raw) as StoredToken;
+  return createHash("sha256").update(token.refresh_token || token.access_token || raw).digest("hex").slice(0, 24);
 }
 
 /** Scopes actually granted in the stored token (its space-separated `scope` field). */
@@ -212,7 +220,9 @@ export async function getAuthClient(): Promise<OAuth2Client> {
   if (cached?.token === token) return cached.client;
   const client = newOAuthClient(OAuth2);
   client.setCredentials(JSON.parse(token) as Credentials);
-  client.on("tokens", (t) => saveToken(t));
+  client.on("tokens", (t) => {
+    if (readToken() === token) saveToken(t);
+  });
   cached = { token, client };
   return client;
 }
@@ -327,7 +337,8 @@ async function beginLogin(): Promise<PendingLogin> {
 
 async function finishLogin(client: OAuth2Client, code: string, codeVerifier: string): Promise<LoginResult> {
   const { tokens } = await client.getToken({ code, codeVerifier });
-  saveToken({ ...tokens, client_id: client._clientId });
+  // A new sign-in must not inherit the previous account's refresh token.
+  writeJson(TOKEN_PATH, { ...tokens, client_id: client._clientId }, 0o600);
   // The sign-in works, so keep its client: the file named in Claude Desktop's settings may be deleted or moved.
   const file = env("OAUTH_CREDENTIALS");
   if (file && readClientFile(file) && !(env("OAUTH_CLIENT_ID") && env("OAUTH_CLIENT_SECRET"))) saveClientFile(file);
