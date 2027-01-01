@@ -56,7 +56,9 @@ check the live result. Every item below has to make that loop easier to start, m
 - Sell an "AI visibility score". Where a platform gives no data, we say so.
 - Generate pages in bulk, or advise anything Google's spam policies name.
 - Promise rankings, or credit our fixes for a change that a Google update may have caused.
-- Run a hosted backend. Data goes from Google to the user's computer.
+- Run a hosted backend for anyone's data. It goes from Google to the user's computer. The website's
+  [page check](https://searchlight.ajmalaksar.com/page-check) opens one public page, knows nothing about its owner's
+  Google account, and keeps nothing.
 - Change anything (code, Google settings, submissions) without the user's yes.
 - Ask for more Google permissions by default. Writing stays behind `--write` and `--setup`.
 - Plan ecommerce event tracking. Installing the tag is ours; deciding what to measure is the owner's.
