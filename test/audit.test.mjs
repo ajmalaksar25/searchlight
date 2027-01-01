@@ -56,8 +56,8 @@ test("a rule for another crawler is not read as one for Google", async () => {
 
 test("noindex counts as a whole word, and so does an end date that has passed", async () => {
   const { hasRobotsDirective } = await import("../dist/audit.js");
-  for (const out of ["noindex", "nofollow, noindex", "noindex nofollow", "none", "unavailable_after: 2020-09-21", "max-snippet:5, unavailable_after: Fri, 25 Jun 2010 15:00:00 GMT"]) assert.equal(hasRobotsDirective(out, "noindex"), true, out);
-  for (const fine of ["", "x-noindex-suffix", "max-image-preview: none", "unavailable_after: 2999-01-01", "unavailable_after: some day"]) assert.equal(hasRobotsDirective(fine, "noindex"), false, fine);
+  for (const out of ["noindex", "nofollow, noindex", "noindex nofollow", "none", "unavailable_after: 2020-09-21", "max-snippet:5, unavailable_after: Fri, 25 Jun 2010 15:00:00 GMT", "unavailable_after: 2099-01-01, unavailable_after: 25-Jun-2010 15:00:00 EST"]) assert.equal(hasRobotsDirective(out, "noindex"), true, out);
+  for (const fine of ["", "x-noindex-suffix", "max-image-preview: none", "unavailable_after: 2999-01-01", "unavailable_after: some day", "unavailable_after: 2020-02-31", "x-unavailable_after: 2010-01-01"]) assert.equal(hasRobotsDirective(fine, "noindex"), false, fine);
   assert.equal(hasRobotsDirective("unavailable_after: 2020-09-21", "nofollow"), false);
 });
 

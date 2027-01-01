@@ -80,11 +80,20 @@ const SCHEMA_REQUIRED: Record<string, string[]> = {
   QAPage: ["mainEntity"],
 };
 
+/** The time a date stands for, if it's a day that exists: 2020-02-31 and "some day" are no dates. */
+function timeOf(date: string): number | undefined {
+  const [day, name, year] = /^(?:[a-z]+, *)?(\d{1,2})[ -]([a-z]{3})[a-z]*[ -](\d{2,4})\b/i.exec(date)?.slice(1) ?? [];
+  const iso = /^\d{4}-\d\d-\d\d/.exec(date)?.[0];
+  const real = iso ? new Date(iso + "T00:00:00Z").toJSON()?.startsWith(iso) : day && new Date(`${day} ${name} ${year} UTC`).getUTCDate() === Number(day);
+  return real ? Date.parse(date) : undefined;
+}
+
 /** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow, and a page past its `unavailable_after` is out too. */
 export function hasRobotsDirective(value: string, directive: "noindex" | "nofollow"): boolean {
   if (new RegExp(`(^|[\\s,;])${directive}(?=[\\s,;]|$)|(^|,)\\s*none\\s*(?=,|$)`, "i").test(value)) return true;
-  const end = /unavailable_after\s*:\s*([^,]+(?:,\s*\d[^,]*)?)/i.exec(value)?.[1]; // "Fri, 25 Jun 2010 15:00:00 GMT" has a comma of its own
-  return directive === "noindex" && !!end && Date.parse(end.trim()) < Date.now();
+  // "Fri, 25 Jun 2010 15:00:00 GMT" has a comma of its own. Of several dates, one in the past is enough.
+  const ends = [...value.matchAll(/(?:^|[\s,;])unavailable_after\s*:\s*([^,]+(?:,\s*\d[^,]*)?)/gi)];
+  return directive === "noindex" && ends.some(([, end]) => (timeOf(end.trim()) ?? Infinity) < Date.now());
 }
 
 /** The part of an X-Robots-Tag header Google obeys: a rule after another crawler's name ("bingbot: noindex") is not for Google. */
