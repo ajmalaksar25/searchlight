@@ -73,7 +73,7 @@ Order the work by impact (fix blockers before discovery before polish). For each
 2. **broken redirects** (`Redirect error`) → one clean hop to a 200.
 3. **sitemap unreachable** (307/404) → make `/sitemap.xml` return 200 with canonical URLs; then `submit_sitemap` (write mode).
 4. **discovery** (`URL is unknown to Google`) → ensure pages are in the reachable sitemap + internally linked.
-5. **on-page** → titles, meta, canonical, OG image, schema, content depth. Before you judge or rewrite a page, read it: `audit_page` with `text: true` returns its words, links and buttons. Write from what it really says, and ask the owner for facts only they know (prices, times, experience) instead of inventing them. Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
+5. **on-page** → titles, meta, canonical, OG image, schema, content depth. Before you judge or rewrite a page, read it: `audit_page` with `text: true` returns its words, links and buttons. Write from what it really says, and ask the owner for facts only they know (prices, times, experience) instead of inventing them. Before you rewrite a main line, read 3 to 5 competing pages for the same search and name them; if any could use the line unchanged, ask the owner what they want to be known for. Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
 6. **analytics gap** → see §4.
 
 ### Provisioning (setup mode only — confirm each; these are real, account-level)
