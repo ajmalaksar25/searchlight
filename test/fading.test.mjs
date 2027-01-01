@@ -684,7 +684,11 @@ test("unclosed time tags cost no more than unclosed spans", () => {
 test("a slow total never hides the list", async (t) => {
   await garden({ a: "guide" });
   const timer = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms === 15000 ? 5 : ms, ...args));
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 15000) return timer(fn, ms, ...args);
+    timer(fn, 5, ...args);
+    return { unref() {} }; // the open request would keep the process alive, the fake one does not
+  });
   const calls = traffic([row("a", 500)], [row("a", 5)]);
   const answer = google.state.api;
   google.state.api = (url, body) => body?.dimensions?.length === 0 && body.startDate === "2026-07-03" ? new Promise(() => {}) : answer(url, body);

@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import { hasToken } from "./auth.js";
 import { reportWindows, yearBefore, type Window } from "./clientreport.js";
 import { checkFormerPages, latestCrawl, loadPreviousCrawl, type Crawl, type CrawlRecord } from "./crawl.js";
@@ -262,7 +261,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     const [rows, total] = await Promise.all([
       allSearchRows({ ...args, ...range, dimensions: ["page"] }, signal),
       // The list does not need the site's total, so a slow answer must not hold it up.
-      Promise.race([runSearchAnalytics({ ...args, ...range }, signal), sleep(15_000, null, { ref: false })]).catch(() => null),
+      Promise.race([runSearchAnalytics({ ...args, ...range }, signal), new Promise<null>((done) => { setTimeout(done, 15_000, null).unref(); })]).catch(() => null),
     ]);
     if (!total) notes.add("Google did not give the site's total in time.");
     const clicks = total?.rows?.[0]?.clicks ?? null;
