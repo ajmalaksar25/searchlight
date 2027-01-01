@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * Shared web-fetch + sitemap parsing helpers. Used by both coverage.ts (which
  * seeds URL-Inspection candidates from sitemaps) and crawl.ts (the direct-fetch
@@ -146,6 +148,19 @@ export function extractLocs(xml: string): string[] {
   let m: RegExpExecArray | null;
   while ((m = re.exec(xml))) out.push(decodeEntities(m[1]));
   return out;
+}
+
+const day = z.iso.date();
+const timestamp = z.iso.datetime({ offset: true });
+const localTime = z.iso.datetime({ local: true });
+
+/** A sitemap timestamp needs a time zone. Pages sometimes give local time only. */
+export function modificationDay(value: unknown, sitemap = false): string | undefined {
+  if (typeof value !== "string") return;
+  const text = value.trim();
+  if (day.safeParse(text).success) return text;
+  if (timestamp.safeParse(text).success) return new Date(text).toJSON()?.slice(0, 10);
+  if (!sitemap && localTime.safeParse(text).success) return text.slice(0, 10);
 }
 
 /**

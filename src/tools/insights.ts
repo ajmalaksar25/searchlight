@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
 import { runSearchAnalytics, allSearchRows, rowsToObjects, lastDays, latestFinalDay } from "../gsc.js";
 import { reportWindows } from "../clientreport.js";
+import { fadingPages } from "../fading.js";
 import { updateCaveat } from "../ranking.js";
 import { siteTrafficScope } from "../traffic.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
@@ -79,6 +80,27 @@ export const register: ToolModule = (server, ctx) => {
           note: !ranked.length ? `${summary} ${reason}` :
             "For positions 5–20, improve the page or link to it from related pages. For low click rates, review the title and description.",
         });
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "fading_pages",
+    {
+      title: "Find older pages losing clicks and check sitemap dates",
+      description:
+        "Run crawl_site first. Check sitemap lastmod dates even when signed out. With Search Console, find older pages " +
+        "losing clicks over 90 days, see which searches fell and what to review. Compares with last year when available.",
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        limit: z.number().int().min(1).max(20).optional().describe("Pages to explain by clicks lost, with unknown dates last. Default 10."),
+      },
+    },
+    async ({ siteUrl, limit }) => {
+      try {
+        return ok(await fadingPages(ctx.resolveSite(siteUrl).siteUrl, limit));
       } catch (e) {
         return fail(e);
       }

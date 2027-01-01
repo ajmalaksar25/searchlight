@@ -78,10 +78,12 @@ export interface UpdateCaveat {
 }
 
 /** What to add to a before/after for these days. Empty when nothing rolled out; never fails the comparison itself. */
-export async function updateCaveat(start: string, end: string): Promise<UpdateCaveat> {
+export async function updateCaveat(start: string, end: string, earlier?: { startDate: string; endDate: string }): Promise<UpdateCaveat> {
   let hits: RankingUpdate[];
   try {
-    hits = updatesDuring(await rankingUpdates(), start, end);
+    const updates = await rankingUpdates();
+    hits = updatesDuring(updates, start, end);
+    if (earlier) hits = [...new Set([...hits, ...updatesDuring(updates, earlier.startDate, earlier.endDate)])];
   } catch {
     return { caution: "Google's list of ranking updates could not be read, so an update in these days would not show here." };
   }

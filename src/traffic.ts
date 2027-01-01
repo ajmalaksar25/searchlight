@@ -5,6 +5,10 @@ import { PAGE_LIMIT, readText, requestSignal, siteDomainName } from "./util/web.
 type Window = { startDate: string; endDate: string };
 export type ExcludedHost = { host: string; impressions: number };
 
+// The same threshold for calling out a change on a page and on a whole site.
+export const MIN_CLICKS = 30;
+export const LARGE_CHANGE = 0.33;
+
 export function hostOf(url: string): string {
   try {
     return new URL(url).host.toLowerCase();

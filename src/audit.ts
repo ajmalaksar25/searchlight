@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import type { CheerioAPI, CheerioOptions } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
-import { FETCH_TIMEOUT_MS, PAGE_LIMIT, readText } from "./util/web.js";
+import { FETCH_TIMEOUT_MS, modificationDay, normKey, PAGE_LIMIT, readText } from "./util/web.js";
 import { detectPlatform, editsInMenus, stepsFor } from "./platforms.js";
 
 const require = createRequire(import.meta.url);
@@ -106,6 +106,7 @@ export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string |
 /** Parsed on-page signals shared by auditPage and the site crawler. */
 export interface PageSignals {
   title: string | null;
+  modified?: { date: string; source: string } | null; // null when the page disagrees with itself
   titleLength: number;
   metaDescription: string | null;
   metaDescriptionLength: number;
@@ -204,6 +205,12 @@ export function analyzeHtml(
   const twitter = { card: tw("card"), title: tw("title"), image: tw("image") };
 
   const jsonLdTypes: string[] = [];
+  const modified = new Map<string, string>();
+  const today = new Date().toISOString().slice(0, 10);
+  const remember = (value: unknown, source: string) => {
+    const date = modificationDay(value);
+    if (date && date <= today && !modified.has(date)) modified.set(date, source);
+  };
   const schemaIssues: string[] = [];
   let schemaInvalid = 0;
   $('script[type="application/ld+json"]').each((_, el) => {
@@ -220,6 +227,10 @@ export function analyzeHtml(
       const t = node["@type"];
       const types = Array.isArray(t) ? (t as string[]) : t ? [t as string] : [];
       jsonLdTypes.push(...types);
+      const elsewhere = typeof node.url === "string" && normKey(node.url, opts.url) !== normKey(opts.url);
+      if (!elsewhere && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
+        remember(node.dateModified, "dateModified");
+      }
       for (const ty of types) {
         for (const prop of SCHEMA_REQUIRED[ty] ?? []) {
           if (!(prop in node)) schemaIssues.push(`${ty} is missing "${prop}"`);
@@ -227,6 +238,24 @@ export function analyzeHtml(
       }
     }
   });
+
+  $('meta[property="article:modified_time" i], meta[name="article:modified_time" i]').each((_, el) => remember($(el).attr("content"), "article:modified_time"));
+  $('meta[itemprop="dateModified" i]').each((_, el) => remember($(el).attr("content"), "dateModified"));
+  $("time").each((_, el) => {
+    const time = $(el);
+    if (time.is('[itemprop="dateModified" i]')) return remember(time.attr("datetime") ?? time.text(), "dateModified");
+    const text = time.text().trim();
+    if (!text || time.closest("[hidden], [aria-hidden=true], template, noscript").length) return;
+    if (time.parents().addBack().is((_, node) => /display\s*:\s*none|visibility\s*:\s*hidden/i.test($(node).attr("style") ?? ""))) return;
+    // A publication date or the day of an event says nothing about edits.
+    const label = el.previousSibling ? $(el.previousSibling).text().slice(-40) : "";
+    const updated = /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i;
+    const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);
+    if (time.is(".updated") || updated.test(label) || inline) {
+      remember(time.attr("datetime") ?? inline?.[1] ?? text, "time");
+    }
+  });
+  const [date] = modified.keys();
 
   let base = opts.url;
   try {
@@ -288,6 +317,7 @@ export function analyzeHtml(
 
   return {
     title,
+    ...(modified.size && { modified: modified.size === 1 ? { date, source: modified.get(date)! } : null }),
     titleLength: title?.length ?? 0,
     metaDescription,
     metaDescriptionLength: metaDescription?.length ?? 0,

@@ -65,7 +65,7 @@ export interface ReportData {
 
 const DAY = 86_400_000;
 const shift = (day: string, n: number) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0, 10);
-const yearBefore = (day: string) => `${Number(day.slice(0, 4)) - 1}${day.slice(4)}`.replace("-02-29", "-02-28");
+export const yearBefore = (day: string) => `${Number(day.slice(0, 4)) - 1}${day.slice(4)}`.replace("-02-29", "-02-28");
 const daysIn = (w: Window) => (Date.parse(w.endDate) - Date.parse(w.startDate)) / DAY + 1;
 const lastOfMonth = (month: string) => {
   const [y, m] = month.split("-").map(Number);
