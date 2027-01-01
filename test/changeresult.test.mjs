@@ -126,7 +126,7 @@ test("small counts on either side give no percentage change or verdict about suc
       assert.equal(r.changed.change.impressionsPct, null);
       assert.equal(r.changed.change.ctr, null);
       assert.match(r.verdict, /too small to judge/);
-      assert.ok(r.verdict.includes(`${clicks} clicks from ${impressions} impressions`));
+      assert.ok(r.verdict.includes(`${clicks} clicks from ${impressions} impressions after`));
       assert.doesNotMatch(r.verdict, /%/);
     }
   }
@@ -187,4 +187,9 @@ test("a site total below the page count cannot be used as a comparison", async (
   assert.equal(r.comparison.change, undefined);
   assert.match(r.comparison.note, /could not estimate/);
   assert.doesNotMatch(r.verdict, /better|worse/);
+});
+
+test("one click and one impression are written as one", async () => {
+  traffic([["2026-12-11", roses, 1, 1, 1]]);
+  assert.match((await result()).verdict, /0 clicks from 0 impressions before and 1 click from 1 impression after/);
 });

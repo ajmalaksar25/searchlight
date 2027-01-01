@@ -96,7 +96,8 @@ function verdict(changed: Group, comparison: Group | null, single: boolean, roug
   const other = rough ? "the rest of the site" : "the comparison pages";
   const a = changed.change.clicksPct, b = comparison?.change.clicksPct;
   if (a === null || !comparison || b == null) {
-    const counts = (g: Group) => `${g.before.clicks} clicks from ${g.before.impressions} impressions before and ${g.after.clicks} clicks from ${g.after.impressions} impressions after`;
+    const n = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+    const counts = (g: Group) => `${n(g.before.clicks, "click")} from ${n(g.before.impressions, "impression")} before and ${n(g.after.clicks, "click")} from ${n(g.after.impressions, "impression")} after`;
     const start = `Google recorded ${counts(changed)} for ${subject}.`;
     const next = comparison && (comparison.before.impressions || comparison.after.impressions)
       ? `It recorded ${counts(comparison)} for ${other}.`

@@ -37,6 +37,12 @@ you whether something on that page keeps Google away.
 
 ## Install
 
+**Let your assistant do it.** Tell Claude, Codex or Grok Build, with your own address in it:
+
+```
+Read https://searchlight.ajmalaksar.com/install.txt and set up Searchlight for me. Then check example.com.
+```
+
 ### Claude Desktop, no terminal needed
 
 1. Download **[searchlight.mcpb](https://github.com/ajmalaksar25/searchlight/releases/latest/download/searchlight.mcpb)**.
