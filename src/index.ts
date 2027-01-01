@@ -233,7 +233,7 @@ async function crawlSiteCmd(args: string[]): Promise<void> {
           `redirects ${p.redirectsFound}, robots-skipped ${p.skippedByRobots}, errors ${p.errors}`
       );
       console.error(`  status: ${JSON.stringify(p.statusCounts)}`);
-      console.error(`  ${p.note}`);
+      console.error(`  ${p.note.replace(/Call crawl_site again/, "Run the same command again")}`);
     } catch (e) {
       console.error(`  Error: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -252,6 +252,9 @@ function auditSiteCmd(args: string[], fixes = false): void {
     console.error("  Findings (worst first):");
     for (const f of a.findings) {
       console.error(`   [${f.severity}] ${f.title}`);
+      const pages = (f.sampleUrls ?? []).slice(0, 3);
+      const more = (f.count ?? 0) - pages.length;
+      if (fixes && pages.length) console.error(`      Pages: ${pages.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
       if (fixes) console.error(`      Fix: ${f.whatToDo}${f.steps ? `\n      In ${f.steps.platform}: ${f.steps.steps}` : ""}`);
     }
   }
@@ -262,7 +265,10 @@ async function auditCmd(args: string[]): Promise<void> {
   await crawlSiteCmd(args);
   auditSiteCmd(args.filter((a, i) => args[i - 1] !== "--max"), true);
   if (!hasToken()) {
-    console.error("\nTo add what Google knows (queries, indexing, AI answers), sign in once: run `searchlight setup`.");
+    console.error(
+      "\nNot checked here: page speed, and what Google knows (searches, indexing, AI answers). " +
+        "To add Google's numbers, ask your assistant to connect your Google data, or run: npx -y @ajmalaksar/searchlight login"
+    );
   }
   console.error("\nHow did it go? Searchlight sends nothing back, so tell us: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml");
 }

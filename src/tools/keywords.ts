@@ -9,7 +9,7 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Keyword ideas and gaps",
       description:
-        "Find what people really type into Google around a topic, per country, and which of those phrases no page of the " +
+        "Find the searches Google suggests around a topic, per country, and which of those phrases no page of the " +
         "site targets yet. Uses Google's public autocomplete (the seeds are sent to it; no key, no search volumes) and " +
         "compares with the titles and addresses from crawl_site, so run that first. For phrases the site already ranks " +
         "for, use find_opportunities.",
