@@ -7,7 +7,6 @@ import {
   diffSnapshots,
 } from "../snapshot.js";
 import { updateCaveat } from "../ranking.js";
-import { accountKey } from "../auth.js";
 import { clean, watchSite } from "../watch.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
@@ -37,25 +36,22 @@ export const register: ToolModule = (server, ctx) => {
       let timer: NodeJS.Timeout | undefined;
       try {
         const site = clean(ctx.resolveSite(siteUrl).siteUrl);
-        const account = accountKey();
-        const key = account + ":" + site;
-        let run = watches.get(key);
+        let run = watches.get(site);
         if (!run || run.max !== maxPages || (run.done && Date.now() - run.done >= 86400000)) {
           const start = () => watchSite(site, maxPages);
           const result = run ? run.result.then(start, start) : start();
           const job: Run = { max: maxPages, result };
           const done = () => { job.done = Date.now(); };
           result.then(done, done);
-          watches.set(key, job);
+          watches.set(site, job);
           run = job;
         }
         const answer = await Promise.race([run.result.catch((error) => ({ error })), new Promise<null>((resolve) => {
           timer = setTimeout(() => resolve(null), 44_000);
         })]);
         if (!answer) return ok({ siteUrl: site, headline: "Still checking. Call watch_site again in a minute." });
-        if (watches.get(key) === run) watches.delete(key);
+        if (watches.get(site) === run) watches.delete(site);
         if ("error" in answer) throw answer.error;
-        if (accountKey() !== account) throw new Error("Google sign-in changed. Run watch again.");
         const reply = ok(answer.result);
         if (answer.result.changes.length && !extra?.signal.aborted) {
           if (!extra) answer.delivered();

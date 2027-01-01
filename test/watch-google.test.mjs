@@ -146,7 +146,7 @@ test("a stalled inspection and stalled analytics time out separately, leaving ot
   assert.equal(r.changes[0].pages[0].url, u + "a");
 });
 
-test("a new sign-in has its own history and property, refreshing an access token keeps it", async () => {
+test("signing in again keeps the history and reads the property with the new account", async () => {
   const u = "https://switch.test/";
   const site = "host:switch.test";
   const pages = { [u]: full() };
@@ -156,12 +156,10 @@ test("a new sign-in has its own history and property, refreshing an access token
   pages[u] += noindex;
   google.signIn({ access_token: "other", refresh_token: "other" });
   const calls = account([]);
-  const fresh = await watch(site);
-  assert.match(fresh.headline, /starting point/i);
-  assert.match(fresh.notChecked, /no permission/i);
+  const again = await watch(site);
+  assert.equal(again.changes[0].rule, "index:noindex");
+  assert.match(again.notChecked, /no permission/i);
   assert.ok(calls.some(({ url }) => url.endsWith("/sites")));
-  google.signIn({ access_token: "refreshed", refresh_token: "r" });
-  assert.equal((await watch(site)).changes[0].rule, "index:noindex");
 });
 
 test("inspections start with open issues then rotate through the oldest answers", async (t) => {

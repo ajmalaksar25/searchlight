@@ -12,11 +12,7 @@ const noindex = '<meta name="robots" content="noindex">';
 const redirect = (location) => ({ status: 301, headers: { location } });
 const link = (name) => `<a href="/${name}">${name}</a>`;
 const week = 7 * 86400000;
-const stateFile = (u) => {
-  const dir = path.join(siteDir(u), "watch");
-  const account = fs.readdirSync(dir, { withFileTypes: true }).find((entry) => entry.isDirectory());
-  return path.join(dir, account?.name ?? "", "state.json");
-};
+const stateFile = (u) => path.join(siteDir(u), "watch", "state.json");
 const rules = (r) => r.changes.map((g) => g.rule);
 
 test("a sample and a refusal do not erase the last answer or the date a problem opened", async (t) => {

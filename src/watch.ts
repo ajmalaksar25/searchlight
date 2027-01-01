@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { accountKey } from "./auth.js";
+import { hasToken } from "./auth.js";
 import { alone, readSiteJson } from "./cache.js";
 import { siteDir } from "./config.js";
 import { inspectUrl } from "./coverage.js";
@@ -53,21 +53,19 @@ export const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, "
 const examples = (urls: string[]) => urls.slice(0, 5).join(", ") + (urls.length > 5 ? ` and ${urls.length - 5} more` : "");
 
 /** A failed write leaves either the current file or its last good copy. */
-function history(siteUrl: string, account: string) {
-  const folder = "watch/" + account;
-  const dir = path.join(siteDir(siteUrl), folder);
+function history(siteUrl: string) {
+  const dir = path.join(siteDir(siteUrl), "watch");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "state.json");
   const modified = () => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
   const started = modified();
-  const read = (name: string) => schema.safeParse(readSiteJson(siteUrl, folder + "/" + name, null)).data;
+  const read = (name: string) => schema.safeParse(readSiteJson(siteUrl, "watch/" + name, null)).data;
   const current = read("state.json");
   const previous = current ?? read("previous.json");
   const state: State = previous ?? { version: 2, pages: {}, pending: [], robots: [], open: {} };
   const warning = current ? "" : previous ? "Used the previous saved state. "
-    : fs.readdirSync(dir).length || fs.existsSync(path.join(dir, "..", "state.json")) ? "Could not read the saved state. " : "";
+    : fs.readdirSync(dir).length ? "Could not read the saved state. " : "";
   const save = () => alone(siteUrl, "watch", () => {
-    if (accountKey() !== account) throw new Error("Google sign-in changed. Run watch again.");
     if (started !== modified()) throw new Error("Another watch finished meanwhile. Run watch again.");
     const json = JSON.stringify(state);
     if (Buffer.byteLength(json) > 16 * 1024 * 1024) throw new Error("Watch reached its 16 MB state limit. No state saved.");
@@ -119,9 +117,8 @@ async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) =
 }
 
 export async function watchSite(siteUrl: string, maxPages = 150) {
-  const account = accountKey();
-  const signedIn = account !== "anonymous";
-  const { state, first, warning, save } = history(siteUrl, account);
+  const signedIn = hasToken();
+  const { state, first, warning, save } = history(siteUrl);
   const checkedAt = new Date().toISOString();
   const today = checkedAt.slice(0, 10);
   const earlier = new Set(Object.keys(state.open).map((key) => key.slice(key.indexOf(":") + 1)));
