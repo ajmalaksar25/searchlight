@@ -114,6 +114,8 @@ These also appear as ready-made prompts in apps that show them.
 | Better titles | *Improve this page for the people who search for it: …* |
 | A starting point | *Freeze a baseline of www.example.com, without our other subdomains, before we change anything.* |
 | Proof that a fix worked | *Compare the site with how it was before we fixed it.* |
+| To hear only when something breaks | *Watch example.com and tell me what is new since last time.* |
+| Old pages worth updating | *Which of our pages are losing clicks, and which searches did they lose?* |
 
 ---
 
@@ -207,8 +209,8 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 |---|---|
 | Your sites | `list_sites`, `use_site`, `get_active_site`, `set_default_site`, `account_overview` (all sites, what moved) |
 | Clients | `client_report`, `client_profile`, `work_log` |
-| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates` |
-| Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
+| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
+| Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `fading_pages`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
 | Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
 | Before and after | `snapshot_baseline`, `list_snapshots`, `progress_report` |
 | Sign-in | `auth_status`, `auth_login`, `setup_status` |
@@ -229,6 +231,16 @@ Console and start on 18 May 2026. Google shares no queries for them, and ChatGPT
 numbers at all; for those, `ga_report` with the preset `ai_assistants` counts the visits they send you, and
 `diagnose_site` tells you if your robots.txt blocks their search crawlers.
 
+**`watch_site`** tells you only what is new since the last run: pages that stopped working, were blocked from Google or
+redirected to another site, and the ones that recovered. The first run saves a starting point. With a sign-in it also
+watches your weekly clicks from Google and asks Google about up to 500 pages per run. A site with fewer than 50 clicks in
+four weeks is too small to judge by clicks, and it says so. It doesn't start by itself: run `searchlight watch example.com` from
+cron or Windows Task Scheduler once a week, or let an AI app with scheduled tasks ask for it.
+
+**`fading_pages`** lists pages that lost many clicks over 90 days, compared with the same days last year when Google has
+them, with the searches that fell and the last edit date the page states. It also finds sitemap dates that don't match
+the pages. It never suggests changing only a date.
+
 **`google_updates`** lists Google's core and spam updates with your traffic before and after each one.
 `compare_periods` and `progress_report` warn you when an update falls inside the days you compare.
 
@@ -236,7 +248,7 @@ numbers at all; for those, `ga_report` with the preset `ai_assistants` counts th
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
-canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images/HTML past the 2 MB Google reads)
+canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images/incomplete dates in structured data/HTML past the 2 MB Google reads)
 you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
 what to fix and the pages linking to it, paged by `offset`.
@@ -286,6 +298,7 @@ Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/se
 
 ```
 searchlight audit <site>     Check a live site now, without signing in
+searchlight watch <site>     Report only what is new since the last run (exit code 2: new problems)
 searchlight login [file]     Sign in with Google; for Analytics, pass your own client_secret JSON file once
 searchlight logout           Remove the stored token
 searchlight status           Authentication + onboarding status
@@ -294,6 +307,11 @@ searchlight sites …          Manage the property registry (list / add / remove
 searchlight skill install    Install the /searchlight skill into your AI client (--here for this project)
 searchlight serve            Start the MCP server over stdio (default)
 ```
+
+## How did it go?
+
+Searchlight sends nothing back, so we only know what you tell us. If you checked a site, [tell us in a minute](https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml) where
+you got stuck and what was useful. Leave out addresses and numbers you want to keep private: the page is public.
 
 ## Develop
 

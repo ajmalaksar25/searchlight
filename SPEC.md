@@ -398,6 +398,8 @@ All tools return `content: [{ type: "text", text }]`. On error, same shape with 
 - **`find_opportunities`** — `{ siteUrl, dimension?=query, days?=90, minImpressions?=50, limit?=25 }`. Flags **striking distance** (avg position 5–20, score `impressions*(21-position)`) and **low CTR on page one** (`position<=10 && ctr<0.02 && impressions>=2*minImpressions`, `+impressions*5`). Returns ranked rows with `opportunityScore`, `reasons[]`, and a "what to do" note.
 - **`compare_periods`** — `{ siteUrl, dimension?=query, days?=28, limit?=10 }`. Last N vs preceding N days: `{ windows, totals, gainers[], losers[] }`. `totals` are site-wide (queried without a dimension), not the sum of the rows.
 
+- **`fading_pages`** — `{ siteUrl, limit?=10, offset? }`. Needs a crawl. Pages that lost clicks over 90 days (against the same days last year, else the 90 days before), the searches that fell, the last edit the page states, and sitemap `lastmod` dates that disagree with the pages. The sitemap part works signed out.
+
 ### Coverage / indexing (§7)
 - **`coverage_report`** — `{ siteUrl, state?, limit?=50, startRow?=0 }`. Bucketed summary from cache + freshness + quota status. Pass `state` (an exact `coverageState`) to drill into one bucket and list its URLs, paginated (absorbs the old `get_pages_in_bucket`).
 - **`refresh_coverage`** — `{ siteUrl, maxUrls?, allSites? }`. Advance the crawl within today's quota; report progress. `allSites: true` refreshes every accessible property in one call (absorbs the old `refresh_all_coverage`).
@@ -405,7 +407,7 @@ All tools return `content: [{ type: "text", text }]`. On error, same shape with 
 
 ### Site crawl & audit (§9) — direct-fetch, no Google scope or quota
 - **`crawl_site`** — `{ siteUrl, maxPages?=150, reset? }`. Direct-fetch crawl of the live site: seeds from sitemap + robots.txt + homepage, follows internal links, capturing each URL's status, full redirect chain, `X-Robots-Tag`, canonical/meta-robots/title, hreflang, schema validity, and the internal-link graph. Bounded + resumable; robots-obeying. Run before `site_audit`.
-- **`site_audit`** — `{ siteUrl, rule?, offset?, compare? }`. `compare` sets the latest crawl against the one `reset` replaced: fixed / new / still-open per rule. With `rule` (a finding id): every affected URL of that rule with the detail needed to fix it and the pages linking to it, paged. Turns the crawl into a triaged, site-wide report: status inventory (4xx/5xx), redirect chains/loops + 301-vs-302 guidance, noindex, canonical health, titles/meta descriptions/H1/alt text on indexable pages, dup/param clustering, schema validity, hreflang reciprocity, and orphan detection — ranked by severity × affected-page count.
+- **`site_audit`** — `{ siteUrl, rule?, offset?, compare? }`. `compare` sets the latest crawl against the one `reset` replaced: fixed / new / still-open per rule. With `rule` (a finding id): every affected URL of that rule with the detail needed to fix it and the pages linking to it, paged. Turns the crawl into a triaged, site-wide report: status inventory (4xx/5xx), redirect chains/loops + 301-vs-302 guidance, noindex, canonical health, titles/meta descriptions/H1/alt text on indexable pages, dup/param clustering, schema validity, incomplete dates in structured data (`schema:dates`), hreflang reciprocity, and orphan detection — ranked by severity × affected-page count.
 - **`export_report`** — `{ siteUrl }`. Formats `site_audit` into one copy-paste Markdown report (grade, metrics, findings with fix + example URLs).
 
 ### On-page audit (§9)
@@ -416,6 +418,7 @@ All tools return `content: [{ type: "text", text }]`. On error, same shape with 
 
 ### Diagnosis, scores & baselines (§6, §8)
 - **`diagnose_site`** — `{ siteUrl }`. Plain-English triaged health (score + grade; fix-now / worth-improving / looks-scary-but-fine / working), fusing cached coverage, live sitemap/robots checks, 28-day traffic, AI-crawler/llms.txt visibility, and — when a crawl exists — cross-source reconciliation (sitemap × robots × crawl × GSC).
+- **`watch_site`** — `{ siteUrl, maxPages?=150 }`. New problems, recoveries and open alerts since the last run. First run saves a starting point. State is in `sites/<code>/watch/`, apart from crawls and snapshots. Findings stay pending until the reply is delivered. Signed in: weekly clicks and up to 500 URL inspections per run. CLI: `searchlight watch`, exit 0 quiet, 2 new problems, 3 incomplete, 1 failed.
 - **`snapshot_baseline`** — `{ siteUrl }`. Freeze today's diagnosis as a dated snapshot so a later run can prove before→after.
 - **`list_snapshots`** — `{ siteUrl }`. Dates (oldest→newest) with a saved snapshot.
 - **`progress_report`** — `{ siteUrl, from?, to? }`. Diff two snapshots: health/grade movement, indexed/traffic deltas, and issues RESOLVED / NEW / PERSIST.

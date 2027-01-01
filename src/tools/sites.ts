@@ -4,7 +4,7 @@ import { latestFinalDay, propertyFor, runSearchAnalytics } from "../gsc.js";
 import { reportWindows, type Pair } from "../clientreport.js";
 import { loadProfile, workDuring } from "../clients.js";
 import { updateCaveat } from "../ranking.js";
-import { siteTrafficScope } from "../traffic.js";
+import { LARGE_CHANGE, MIN_CLICKS, siteTrafficScope } from "../traffic.js";
 import { loadConfig, defaultSite, setDefaultSite } from "../config.js";
 import { buildDeepLink } from "../deeplinks.js";
 import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
@@ -13,9 +13,9 @@ import { siteUrlOptional, SITE_URL_DESC, type ToolModule } from "./shared.js";
 function movement(clicks: Pair, impressions: Pair): "down" | "up" | "steady" | "too small to judge" | "nothing earlier to compare with" {
   if (impressions.before === null) return "nothing earlier to compare with";
   const share = ({ now, before }: Pair, floor: number) => (Math.max(now, before ?? 0) < floor ? null : (now - before!) / Math.max(before!, 1));
-  const moves = [share(clicks, 30), share(impressions, 1000)].filter((m) => m !== null);
+  const moves = [share(clicks, MIN_CLICKS), share(impressions, 1000)].filter((m) => m !== null);
   if (!moves.length) return "too small to judge";
-  return moves.some((m) => m <= -0.33) ? "down" : moves.some((m) => m >= 0.33) ? "up" : "steady";
+  return moves.some((m) => m <= -LARGE_CHANGE) ? "down" : moves.some((m) => m >= LARGE_CHANGE) ? "up" : "steady";
 }
 
 export const register: ToolModule = (server, ctx) => {

@@ -4,6 +4,7 @@ import { compareCrawls, isHtml, landing, pageDifference, settled } from "./crawl
 import { hidesFromAi, OVER_LIMIT_FIX, OVER_LIMIT_WHY, SCRIPT_ONLY_FIX, SCRIPT_ONLY_WHY, UNREADABLE_FIX, UNREADABLE_WHY } from "./audit.js";
 import { boundaryFor, normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
+import { DATES_FIX, DATES_WHY } from "./schemadates.js";
 
 /**
  * Turns a crawl (crawl.json, produced by crawl_site) into a triaged, site-wide
@@ -335,6 +336,8 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   // --- structured data validity ---
   const invalidSchema = records.filter((r) => r.schemaInvalid > 0);
   add("warning", "schema:invalid", invalidSchema, `${invalidSchema.length} page${invalidSchema.length > 1 ? "s have" : " has"} invalid structured data`, "Google silently ignores JSON-LD it can't parse, so these pages get zero rich-result benefit and you never see an error.", "Fix the JSON syntax in the structured-data scripts (validate with Google's Rich Results Test).", parsed, { detail: (r) => ({ invalidBlocks: r.schemaInvalid }) });
+  const oddDates = parsed.filter((r) => r.schemaDates?.length);
+  add("info", "schema:dates", oddDates, `${oddDates.length} page${oddDates.length > 1 ? "s have" : " has"} dates in the structured data that Google finds incomplete`, DATES_WHY, DATES_FIX, parsed.filter((r) => r.schemaDates), { technical: oddDates[0] && `e.g. ${oddDates[0].url}: ${oddDates[0].schemaDates![0].where} is "${oddDates[0].schemaDates![0].value}", use ${oddDates[0].schemaDates![0].use}`, detail: (r) => ({ dates: r.schemaDates }) });
 
   // --- hreflang reciprocity (only when hreflang is used) ---
   const alternate = (href: string) => cache[href] ?? byKey.get(normKey(href));

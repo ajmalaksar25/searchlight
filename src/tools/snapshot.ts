@@ -7,7 +7,10 @@ import {
   diffSnapshots,
 } from "../snapshot.js";
 import { updateCaveat } from "../ranking.js";
+import { clean, watchSite } from "../watch.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
+
+type Run = { max: number; done?: number; result: ReturnType<typeof watchSite> };
 
 /**
  * Baseline snapshots + progress reports. Capture freezes today's health so a
@@ -15,6 +18,57 @@ import { siteUrlOptional, type ToolModule } from "./shared.js";
  * plain-English what-changed report. Backed by src/snapshot.ts.
  */
 export const register: ToolModule = (server, ctx) => {
+  const watches = new Map<string, Run>();
+  server.registerTool(
+    "watch_site",
+    {
+      title: "Watch a site for new SEO problems",
+      description:
+        "Check for new SEO problems, recoveries and earlier alerts still open. The first run saves a starting point. " +
+        "Schedule in your AI app. If still checking, call again in a minute for the result. " +
+        "Signing in adds weekly clicks and up to 500 Google URL inspections per run. Saved crawls and baselines stay separate.",
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        maxPages: z.number().int().min(1).max(5000).optional().describe("Maximum pages per run. Default 150."),
+      },
+    },
+    async ({ siteUrl, maxPages = 150 }, extra) => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const site = clean(ctx.resolveSite(siteUrl).siteUrl);
+        let run = watches.get(site);
+        if (!run || run.max !== maxPages || (run.done && Date.now() - run.done >= 86400000)) {
+          const start = () => watchSite(site, maxPages);
+          const result = run ? run.result.then(start, start) : start();
+          const job: Run = { max: maxPages, result };
+          const done = () => { job.done = Date.now(); };
+          result.then(done, done);
+          watches.set(site, job);
+          run = job;
+        }
+        const answer = await Promise.race([run.result.catch((error) => ({ error })), new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 44_000);
+        })]);
+        if (!answer) return ok({ siteUrl: site, headline: "Still checking. Call watch_site again in a minute." });
+        if (watches.get(site) === run) watches.delete(site);
+        if ("error" in answer) throw answer.error;
+        const reply = ok(answer.result);
+        if (answer.result.changes.length && !extra?.signal.aborted) {
+          if (!extra) answer.delivered();
+          else {
+            ctx.watchReplies.set(extra.requestId, { text: reply.content[0].text, delivered: answer.delivered });
+            extra.signal.addEventListener("abort", () => ctx.watchReplies.delete(extra.requestId), { once: true });
+          }
+        }
+        return reply;
+      } catch (e) {
+        return fail(clean(e instanceof Error ? e.message : String(e)));
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  );
+
   server.registerTool(
     "snapshot_baseline",
     {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseArgs } from "node:util";
 import { login, logout, hasToken, saveClientFile, TOKEN_PATH, scopes, grantedScopes, setupState } from "./auth.js";
 import { startServer } from "./server.js";
 import {
@@ -16,12 +17,15 @@ import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
 import { savePagespeedKey } from "./keys.js";
 import { installSkill } from "./skill-install.js";
+import { clean, watchSite } from "./watch.js";
 
 const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 
 Usage:
   searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
                              audit host:example.com leaves out its other subdomains
+  searchlight watch <site>     Report new problems since the last watch [--max N] [--json]
+                             Exit 0 quiet, 2 new problems, 3 Google checks incomplete or history lost, 1 failed
   searchlight login [file]     Sign in with Google (opens a browser). For Analytics too, pass
                              your own client_secret JSON file once (see: setup)
   searchlight logout           Remove the stored token
@@ -169,6 +173,37 @@ async function crawl(args: string[]): Promise<void> {
   }
 }
 
+async function watchCmd(args: string[]): Promise<void> {
+  if (args.includes("--help")) return console.error(USAGE);
+  const { positionals, values: { json, max } } = parseArgs({
+    args: args.map(clean), allowPositionals: true, options: { json: { type: "boolean" }, max: { type: "string" } },
+  });
+  const maxPages = max === undefined ? undefined : Number(max);
+  if (positionals.length !== 1 || (maxPages !== undefined && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 5000))) {
+    throw new Error("Usage: searchlight watch <alias|siteUrl|host:example.com> [--max N] [--json]");
+  }
+  let siteUrl = positionals[0];
+  try {
+    siteUrl = clean(resolveAlias(siteUrl));
+    console.error(`Checking ${siteUrl}...`);
+    const { result, incomplete, delivered } = await watchSite(siteUrl, maxPages);
+    const lines = result.changes.flatMap((c) => [
+      `${c.title} (${c.count})${c.date === result.checkedAt.slice(0, 10) ? "" : " on " + c.date}. ${c.whatToDo}`,
+      ...c.pages.map((p) => `  ${p.url}: ${p.from} -> ${p.to}`),
+    ]);
+    const output = json ? JSON.stringify(result, null, 2) :
+      [result.headline, ...lines, result.stillOpen, result.recovered, result.caution, result.notChecked].filter(Boolean)
+        .join(!lines.length && !result.stillOpen && !result.recovered ? " " : "\n");
+    await new Promise<void>((resolve, reject) => process.stdout.write(output + "\n", (e) => e ? reject(e) : resolve()));
+    process.exitCode = result.changes.length ? 2 : incomplete ? 3 : 0;
+    delivered();
+  } catch (e) {
+    const error = clean(e instanceof Error ? e.message : String(e));
+    console.log(json ? JSON.stringify({ siteUrl, error }) : error);
+    process.exitCode = 1;
+  }
+}
+
 async function crawlSiteCmd(args: string[]): Promise<void> {
   const all = args.includes("--all");
   const reset = args.includes("--reset");
@@ -229,6 +264,7 @@ async function auditCmd(args: string[]): Promise<void> {
   if (!hasToken()) {
     console.error("\nTo add what Google knows (queries, indexing, AI answers), sign in once: run `searchlight setup`.");
   }
+  console.error("\nHow did it go? Searchlight sends nothing back, so tell us: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml");
 }
 
 /**
@@ -291,6 +327,9 @@ async function main(): Promise<void> {
       break;
     case "crawl-site":
       await crawlSiteCmd(argv.slice(1));
+      break;
+    case "watch":
+      await watchCmd(argv.slice(1));
       break;
     case "audit":
       await auditCmd(argv.slice(1));

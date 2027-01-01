@@ -1,4 +1,4 @@
-import { assertOnSite, gscClient, allSearchRows, daysAgo, propertyFor, submittedSitemaps } from "./gsc.js";
+import { assertOnSite, gscClient, allSearchRows, daysAgo, googleDeadline, propertyFor, submittedSitemaps } from "./gsc.js";
 import { alone, readSiteJson, writeSiteJson, quotaUsedToday, takeQuota } from "./cache.js";
 import { boundaryFor, fetchText, extractLocs } from "./util/web.js";
 import { isGone, isSitemap } from "./crawl.js";
@@ -76,18 +76,20 @@ async function fetchSitemapUrls(
 }
 
 /** Union of sitemap URLs and URLs seen in the last ~90 days of analytics. `unread` gets every source that failed. */
-export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal, unread: string[] = []): Promise<string[]> {
+export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<string>, signal?: AbortSignal, unread: string[] = [], onError?: (e: unknown) => void): Promise<string[]> {
   const set = new Set<string>();
   let sitemapError: unknown;
 
   try {
-    for (const s of await submittedSitemaps(siteUrl, signal)) {
+    const list = (s?: AbortSignal) => submittedSitemaps(siteUrl, s);
+    for (const s of await (onError ? googleDeadline(list) : list(signal))) {
       if (!s.path) continue;
       if (deferredSitemaps) deferredSitemaps.add(s.path); // The live crawler saves its own sitemap queue.
       else await fetchSitemapUrls(s.path, 0, set, unread);
     }
   } catch (e) {
     sitemapError = e; // analytics still contributes
+    onError?.(e);
     unread.push("sitemaps");
   }
 
@@ -98,9 +100,10 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
       startDate: daysAgo(92),
       endDate: daysAgo(2),
       dimensions: ["page"],
-    }, signal);
+    }, signal, !!onError);
     for (const r of rows) if (r.keys?.[0]) set.add(r.keys[0]);
   } catch (e) {
+    onError?.(e);
     if (sitemapError) throw e; // nothing could be read, so don't call it up to date
     unread.push("search analytics");
   }
@@ -109,14 +112,15 @@ export async function collectCandidates(siteUrl: string, deferredSitemaps?: Set<
 }
 
 /** Google's full answer about one URL, counted against the daily quota of its property like every other inspection. */
-export async function inspectUrl(siteUrl: string, inspectionUrl: string, languageCode = "en-US") {
+export async function inspectUrl(siteUrl: string, inspectionUrl: string, languageCode = "en-US", signal?: AbortSignal) {
   assertOnSite(siteUrl, inspectionUrl);
-  const property = await propertyFor(siteUrl);
+  const property = await propertyFor(siteUrl, signal);
   const gsc = await gscClient();
+  signal?.throwIfAborted();
   if (!takeQuota(property, 1, URL_INSPECTION_DAILY_QUOTA)) {
     throw new Error(`Google allows ${URL_INSPECTION_DAILY_QUOTA} inspections a day for ${property}, and today's are used. Try again tomorrow.`);
   }
-  const res = await gsc.urlInspection.index.inspect({ requestBody: { siteUrl: property, inspectionUrl, languageCode } });
+  const res = await gsc.urlInspection.index.inspect({ requestBody: { siteUrl: property, inspectionUrl, languageCode } }, { signal });
   return res.data.inspectionResult ?? {};
 }
 

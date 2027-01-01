@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import type { CheerioAPI, CheerioOptions } from "cheerio";
 import type { Severity, Finding } from "./diagnose.js";
-import { FETCH_TIMEOUT_MS, PAGE_LIMIT, readText } from "./util/web.js";
+import { FETCH_TIMEOUT_MS, modificationDay, normKey, PAGE_LIMIT, readText } from "./util/web.js";
+import { checkSchemaDates, DATES_FIX, DATES_WHY, type SchemaDate } from "./schemadates.js";
 import { detectPlatform, editsInMenus, stepsFor } from "./platforms.js";
 
 const require = createRequire(import.meta.url);
@@ -67,17 +68,16 @@ function detectFramework(html: string, $: CheerioAPI): string | null {
 // Minimal required-property checks for the common rich-result types. Missing any
 // of these means the type won't qualify for its rich result in Google.
 const SCHEMA_REQUIRED: Record<string, string[]> = {
-  Article: ["headline"],
-  NewsArticle: ["headline"],
-  BlogPosting: ["headline"],
   Product: ["name"],
   Recipe: ["name", "image"],
-  Event: ["name", "startDate"],
-  JobPosting: ["title", "datePosted"],
+  Event: ["name", "startDate", "location"],
+  JobPosting: ["title", "datePosted", "description", "hiringOrganization"],
   BreadcrumbList: ["itemListElement"],
-  Organization: ["name"],
-  LocalBusiness: ["name"],
-  VideoObject: ["name", "thumbnailUrl"],
+  LocalBusiness: ["name", "address"],
+  VideoObject: ["name", "thumbnailUrl", "uploadDate"],
+  ProfilePage: ["mainEntity"],
+  DiscussionForumPosting: ["author", "datePublished"],
+  QAPage: ["mainEntity"],
 };
 
 /** Whether a robots meta/header value sets a directive. `none` means noindex + nofollow. */
@@ -106,6 +106,7 @@ export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string |
 /** Parsed on-page signals shared by auditPage and the site crawler. */
 export interface PageSignals {
   title: string | null;
+  modified?: { date: string; source: string };
   titleLength: number;
   metaDescription: string | null;
   metaDescriptionLength: number;
@@ -127,6 +128,7 @@ export interface PageSignals {
   jsonLdTypes: string[];
   schemaInvalid: number; // count of JSON-LD blocks that failed to parse
   schemaIssues: string[]; // e.g. 'Product is missing "name"'
+  schemaDates: SchemaDate[];
   hreflang: { lang: string; href: string }[];
   imagesTotal: number;
   imagesMissingAlt: number;
@@ -204,7 +206,16 @@ export function analyzeHtml(
   const twitter = { card: tw("card"), title: tw("title"), image: tw("image") };
 
   const jsonLdTypes: string[] = [];
+  const modified = new Map<string, string>();
+  const own = (selector: string) => $(selector).filter((_, el) => belongsToPage(el)).attr("content");
+  let published = modificationDay($('meta[property="article:published_time" i]').attr("content") ?? own('meta[itemprop="datePublished" i]'));
+  const today = new Date().toISOString().slice(0, 10);
+  const remember = (value: unknown, source: string) => {
+    const date = modificationDay(value);
+    if (date && date <= today && !modified.has(date)) modified.set(date, source);
+  };
   const schemaIssues: string[] = [];
+  const schemaDates: SchemaDate[] = [];
   let schemaInvalid = 0;
   $('script[type="application/ld+json"]').each((_, el) => {
     let data: unknown;
@@ -214,19 +225,48 @@ export function analyzeHtml(
       schemaInvalid++; // broken JSON-LD is silently dropped by Google
       return;
     }
+    checkSchemaDates(data, schemaDates);
     const arr = Array.isArray(data) ? data : (data as Record<string, unknown> | null)?.["@graph"] ?? [data];
     for (const node of (Array.isArray(arr) ? arr : [arr]) as Record<string, unknown>[]) {
       if (!node || typeof node !== "object") continue;
       const t = node["@type"];
-      const types = Array.isArray(t) ? (t as string[]) : t ? [t as string] : [];
-      jsonLdTypes.push(...types);
+      const types = [...new Set(Array.isArray(t) ? (t as string[]) : t ? [t as string] : [])];
+      for (const ty of types) jsonLdTypes.push(ty);
+      const mains = [node.mainEntityOfPage].flat() as ({ "@id"?: string; url?: string } | string | undefined)[];
+      const addresses = [node.url, node["@id"], ...mains.map((m) => typeof m === "string" ? m : m?.["@id"] ?? m?.url)];
+      const elsewhere = addresses.some((u) => typeof u === "string" && normKey(u, opts.url) !== normKey(opts.url));
+      if (!elsewhere && belongsToPage(el) && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
+        published ??= modificationDay(node.datePublished);
+        remember(node.dateModified, "dateModified");
+      }
       for (const ty of types) {
-        for (const prop of SCHEMA_REQUIRED[ty] ?? []) {
+        for (const prop of Object.hasOwn(SCHEMA_REQUIRED, ty) ? SCHEMA_REQUIRED[ty] : []) {
           if (!(prop in node)) schemaIssues.push(`${ty} is missing "${prop}"`);
         }
+        const person = ty === "ProfilePage" ? node.mainEntity as Record<string, unknown> | undefined : undefined;
+        if (person && typeof person === "object" && !person.name && !person.alternateName && !person["@id"]) schemaIssues.push('ProfilePage is missing the "name" in "mainEntity"');
       }
     }
   });
+
+  $('meta[property="article:modified_time" i], meta[name="article:modified_time" i]').each((_, el) => remember($(el).attr("content"), "article:modified_time"));
+  remember(own('meta[itemprop="dateModified" i]'), "dateModified");
+  if (!modified.size) $("time").slice(0, 32).each((_, el) => {
+    const time = $(el);
+    const text = edgeText(el).trim();
+    if (text.length > 128) return;
+    const prop = time.attr("itemprop")?.toLowerCase();
+    const label = el.previousSibling ? edgeText(el.previousSibling, true).slice(-40) : "";
+    const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);
+    const labelled = text && (inline || time.hasClass("updated") || /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i.test(label));
+    if (!labelled && prop !== "datemodified" && prop !== "datepublished") return;
+    if (!belongsToPage(el)) return;
+    const value = time.attr("datetime") ?? inline?.[1] ?? text;
+    if (prop === "datepublished") published ??= modificationDay(value);
+    else remember(value, prop === "datemodified" ? "dateModified" : "time");
+  });
+  if (published) for (const d of modified.keys()) if (d < published) modified.delete(d);
+  const [date] = modified.keys();
 
   let base = opts.url;
   try {
@@ -288,6 +328,7 @@ export function analyzeHtml(
 
   return {
     title,
+    ...(modified.size === 1 && { modified: { date, source: modified.get(date)! } }),
     titleLength: title?.length ?? 0,
     metaDescription,
     metaDescriptionLength: metaDescription?.length ?? 0,
@@ -309,6 +350,7 @@ export function analyzeHtml(
     jsonLdTypes: [...new Set(jsonLdTypes)],
     schemaInvalid,
     schemaIssues: [...new Set(schemaIssues)],
+    schemaDates,
     hreflang,
     imagesTotal,
     imagesMissingAlt,
@@ -499,6 +541,9 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   if (sig.schemaIssues.length > 0) {
     add("info", "schema:incomplete", `Structured data missing required propert${sig.schemaIssues.length > 1 ? "ies" : "y"}`, "Some schema.org types are missing properties Google requires, so they won't qualify for their rich result.", `Add: ${sig.schemaIssues.slice(0, 4).join("; ")}.`);
   }
+  if (sig.schemaDates.length > 0) {
+    add("info", "schema:dates", "Dates in the structured data that Google finds incomplete", DATES_WHY, `${DATES_FIX} ${sig.schemaDates.map((d) => `${d.where}: "${d.value}" (${d.problem}) → ${d.use}`).join("; ")}.`);
+  }
 
   // --- images alt ---
   if (sig.imagesMissingAlt > 0) {
@@ -570,6 +615,35 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     twitter: sig.twitter,
     findings,
   };
+}
+
+type Tag = { name: string; attribs: Record<string, string>; parent?: unknown };
+
+/** False inside hidden parts, sidebars, comments, related posts, and an article within an article. */
+function belongsToPage(el: unknown): boolean {
+  let article = false;
+  for (let node = el as Tag | undefined; node?.attribs; node = node.parent as Tag | undefined) {
+    const a = node.attribs;
+    if (node.name === "article" && article) return false;
+    article ||= node.name === "article";
+    if (/^(aside|nav|template|noscript)$/.test(node.name) || "hidden" in a || a["aria-hidden"] === "true" ||
+        /comment|related|sidebar/i.test([a.id, a.class, a.itemprop].join(" ")) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style)) return false;
+  }
+  return true;
+}
+
+type Node = { data?: string; children?: Node[] };
+
+/** The first (or last) characters of an element. Unclosed tags can hold the whole page, so never read all of it. */
+function edgeText(el: unknown, fromEnd = false, max = 130): string {
+  const open = [el as Node];
+  let text = "";
+  for (let steps = 0; open.length && text.length < max && steps < 1000; steps++) {
+    const { data, children } = open.pop()!;
+    if (children) for (const child of fromEnd ? children.slice(-max) : children.slice(0, max).reverse()) open.push(child);
+    else if (data) text = fromEnd ? data.slice(-max) + text : text + data.slice(0, max);
+  }
+  return text;
 }
 
 function safeHost(url: string): string | null {
