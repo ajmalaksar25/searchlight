@@ -23,7 +23,10 @@ your site, tells you in plain English what to fix, and writes the monthly report
 
 *A report from `client_report`, for a made-up bakery.*
 
-- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, no server of ours.
+**Nothing installed yet?** Paste one address into the [page check](https://searchlight.ajmalaksar.com/page-check). It tells
+you whether something on that page keeps Google away.
+
+- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, and nothing sent to us.
 - **Says what to do on your platform.** Exact menu steps for WordPress (also with Yoast or Rank Math), Shopify, Wix,
   Squarespace, Webflow, Ghost, HubSpot and Framer, or a fix in the code if your agent can edit it.
 - **Remembers each client.** Their name, what counts as a result for them, and the work you did.
