@@ -99,6 +99,53 @@ test("readPage gives the words a visitor reads, in order, with where they can go
   ].join("\n") });
   assert.equal(readPage("<body><nav>Menu</nav><main><p>Only this</p></main><p>Not this</p></body>", "https://x.com/").words, "Only this");
   assert.equal(readPage('<base href="/shop/"><main><a href="cakes">Cakes</a></main>', "https://x.com/").words, "[Cakes](/shop/cakes)");
+  assert.equal(readPage("<body><header><h1>Cakes</h1></header><main><p>Order</p></main></body>", "https://x.com/").words, "# Cakes\nOrder", "a heading above main counts");
   const long = readPage("<p>" + "word ".repeat(9000) + "</p><p>end</p>", "https://x.com/");
   assert.deepEqual([long.complete, long.words.length], [false, 20_000]);
+});
+
+test("readPage leaves out what a visitor can't see, and keeps what a press opens", () => {
+  const words = (html) => readPage(html, "https://x.com/").words;
+  assert.equal(words("<main hidden>Coming soon</main><main>Open now</main>"), "Open now");
+  assert.equal(words("<main><script>let a = 1</script></main><article>Open now</article>"), "Open now");
+  assert.equal(words('<main><nav>Menu</nav><p>Cakes</p><p style="display: none">£1</p><p style="visibility:hidden">£2</p><footer>Us</footer></main>'), "Cakes");
+  assert.equal(words('<button aria-controls="a">Do you deliver?</button><div id="a" hidden>Yes, in London.</div><button aria-controls="m">Ask</button><div id="m" role="dialog" hidden>Window</div>'),
+    "[button: Do you deliver?]\nYes, in London.\n[button: Ask]");
+  assert.equal(words("<blockquote>Lovely<footer>Ada</footer></blockquote>"), "Lovely\nAda");
+});
+
+test("readPage keeps addresses, choices and words as they are", () => {
+  const words = (html) => readPage(html, "https://x.com/").words;
+  assert.equal(words('<a href="https://x.com//store.example/path">Shop</a>'), "[Shop](https://x.com//store.example/path)");
+  assert.equal(words('<a href="javascript:void(0)">Open</a>'), "[button: Open]");
+  assert.equal(words('<a href="/terms"><h2>Terms</h2>Read before buying</a>'), "[Terms Read before buying](/terms)");
+  assert.equal(words('<select name="plan"><option>Pro</option><option selected>Free tier</option></select><button><img alt="Checkout"></button>'), "(field: plan, set to Free tier) [button: Checkout]");
+  const label = "word ".repeat(100).trim();
+  assert.equal(words(`<a href="/a">${label}</a>`), `[${label}](/a)`, "a long link keeps all its words");
+});
+
+test("readPage says when words are missing, and stops in time", () => {
+  assert.equal(readPage(`<p>${"a".repeat(20_000)}</p>`, "https://x.com/").complete, true);
+  assert.equal(readPage(`<p>${"a".repeat(20_000)}</p><p>more</p>`, "https://x.com/").complete, false);
+  const many = readPage(`<base href="/${"b".repeat(500)}/">${'<a href="c">d</a>'.repeat(20_000)}`, "https://x.com/");
+  assert.deepEqual([many.complete, many.words.length], [false, 20_000]);
+});
+
+test("auditPage with text says why words are missing, and doesn't read a file as a page", async () => {
+  const real = globalThis.fetch;
+  const answer = (body, type = "text/html") => void (globalThis.fetch = async () => new Response(body, { headers: { "content-type": type } }));
+  try {
+    answer('<div id="root"></div><script src="/a.js"></script>');
+    let r = await auditPage("https://x.com/", { text: true });
+    assert.equal(r.text.complete, false);
+    assert.match(r.text.missing, /JavaScript/);
+    answer(`<h1>Cakes</h1><!--${"x".repeat(2_100_000)}-->`);
+    r = await auditPage("https://x.com/", { text: true });
+    assert.equal(r.text.complete, false);
+    answer('{"price":53}', "application/json");
+    r = await auditPage("https://x.com/p.json", { text: true });
+    assert.deepEqual([r.text, r.score, r.findings.map((f) => f.id)], [undefined, null, ["content:not-a-page"]]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

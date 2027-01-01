@@ -111,10 +111,10 @@ function verdict(changed: Group, comparison: Group | null, single: boolean, roug
     const amount = p ? `${Math.abs(p)}%` : "less than 0.1%";
     return `${g.change.clicks > 0 ? "rose" : "fell"} ${amount}, from ${g.before.clicks} to ${g.after.clicks}`;
   };
-  const relative = a === b ? "Both groups followed the same pattern" :
-    `${single ? "The page" : "The pages"} did ${a > b ? "better" : "worse"} than ${other}`;
+  const relative = a === b ? "The two moved by almost the same share, so there is no sign that the edit made a difference." :
+    `${single ? "The page" : "The pages"} did ${a > b ? "better" : "worse"} than ${other}, but that does not prove the edit made a difference.`;
   return `Clicks to ${subject} ${movement(changed, a)}. Clicks to ${other} ${movement(comparison, b)}. ` +
-    `${relative}, but that does not prove the edit made a difference.`;
+    relative;
 }
 
 export async function changeResult(siteUrl: string, options: Options) {

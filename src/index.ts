@@ -233,7 +233,7 @@ async function crawlSiteCmd(args: string[]): Promise<void> {
           `redirects ${p.redirectsFound}, robots-skipped ${p.skippedByRobots}, errors ${p.errors}`
       );
       console.error(`  status: ${JSON.stringify(p.statusCounts)}`);
-      console.error(`  ${p.note.replace(/Call crawl_site again/, "Run the same command again")}`);
+      console.error(`  ${p.note.replace(/Call crawl_site again/, `Run the same command again${reset ? " without --reset" : ""}`)}`);
     } catch (e) {
       console.error(`  Error: ${e instanceof Error ? e.message : String(e)}`);
     }
