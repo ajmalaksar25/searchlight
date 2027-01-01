@@ -49,6 +49,7 @@ export interface CrawlRecord {
   // Set on parsed pages only; absent in crawls saved by an older version.
   metaDescription?: string | null;
   h1Count?: number;
+  scriptOnly?: true; // the HTML came without the page's text
   imagesNoAlt?: string[];
   shareImage?: string | null; // og:image
   images?: string[];
@@ -460,6 +461,7 @@ function analyze(
     rec.title = sig.title;
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;
+    if (sig.scriptOnly) rec.scriptOnly = true;
     rec.imagesNoAlt = sig.imagesNoAlt;
     rec.images = sig.imageUrls;
     rec.shareImage = sig.openGraph.image && normalize(sig.openGraph.image, fr.finalUrl);

@@ -64,6 +64,7 @@ const CLIENT_WORDS: Record<string, [string, string]> = {
   "dup:url-variants": ["The same page at several addresses", "Google may split its attention between the copies."],
   "title:missing": ["Pages without a title", "The title is the headline people click in Google."],
   "meta:missing": ["Pages without a description", "Without a short summary, Google picks a piece of text from the page itself."],
+  "content:script-only": ["Pages we received without their text", "The text is added by scripts. Google can run them, but other search and AI tools may see an empty page."],
   "h1:missing": ["Pages without a main heading", "A clear heading tells visitors and Google what the page is about."],
   "links:orphan": ["Pages nothing links to", "Visitors can't reach these pages from the rest of the website, and Google finds them late."],
 };
