@@ -403,3 +403,37 @@ test("pages sent home add up when each is read in a different week", async (t) =
   }
   assert.deepEqual(counts, [["redirect:away", 3]]);
 });
+
+test("on a site bigger than the page limit, old problems on pages read for the first time are not called new", async () => {
+  const u = "https://rota.test/";
+  const names = ["a", "b", "c", "d", "e", "f"];
+  const pages = { [u]: full(names.map(link).join("")) };
+  for (const n of names) pages[u + n] = full();
+  for (const n of ["e", "f"]) pages[u + n] = full(noindex);
+  web(pages);
+  await watch(u, 4);
+  let noted = 0;
+  for (let run = 0; run < 4; run++) {
+    const r = await watch(u, 4);
+    assert.deepEqual(r.changes, [], r.headline);
+    noted += +(r.headline.match(/(\d) pages? read for the first time/)?.[1] ?? 0);
+  }
+  assert.equal(noted, 2);
+  // A page known from before still counts, also in a partial run.
+  pages[u + "a"] = full(noindex);
+  const found = [];
+  for (let run = 0; run < 4; run++) found.push(...(await watch(u, 4)).changes.flatMap((g) => g.pages));
+  assert.deepEqual(found.map((p) => p.url), [u + "a"]);
+});
+
+test("after a run over the whole site, a new page with noindex is new", async () => {
+  const u = "https://whole.test/";
+  const pages = { [u]: full(link("a")), [u + "a"]: full() };
+  web(pages);
+  await watch(u);
+  pages[u] = full(link("a") + link("fresh"));
+  pages[u + "fresh"] = full(noindex);
+  const r = await watch(u);
+  assert.deepEqual(r.changes[0].pages[0], { url: u + "fresh", from: "first seen", to: "noindex" });
+  assert.doesNotMatch(r.headline, /first time/);
+});

@@ -43,6 +43,7 @@ const schema = z.object({
     url: z.url(), seen: date, answers: z.record(z.string(), answer), inspected: z.number().optional(),
   })),
   week: date.optional(),
+  whole: z.boolean().optional(), // the last run read every page it knew of
   robots: z.array(z.string()),
   open: z.record(z.string(), z.object({
     date, url: z.string(), rule: z.enum(priority), to: z.string(), reference: z.number().optional(), level: z.number().optional(),
@@ -181,6 +182,7 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
 
   const added = new Map<string, Example>();
   const recovered: string[] = [];
+  const unknownBefore = new Set<string>();
   const report = (id: string, rule: Rule, bad: boolean, eligible: boolean, example: Example, reference?: number, level?: number) => {
     const key = problems[rule][0] + ":" + id;
     const open = state.open[key];
@@ -203,7 +205,10 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     const page = remember(url);
     const check = problems[rule][0];
     const last = page.answers[check];
-    const newlyFound = !last && (check === "reachable" || check === "noindex");
+    const firstRead = !last && (check === "reachable" || check === "noindex");
+    // After a partial run, a page read for the first time can be old. Its problem is then not new.
+    const newlyFound = firstRead && !!state.whole;
+    if (bad && firstRead && !newlyFound && !first) unknownBefore.add(id);
     if (notify) report(id, rule, bad, last?.bad === false || newlyFound, { url, from: newlyFound ? "first seen" : from, to });
     page.answers[check] = { date: today, bad };
   };
@@ -366,6 +371,7 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     }
   } else missing.add("Google clicks and indexing (not signed in)");
 
+  state.whole = crawl.done;
   const ids = Object.keys(state.pages);
   if (ids.length >= limit) {
     missing.add("watch history reached the 5000-page limit");
@@ -388,9 +394,11 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     : added.size ? `${added.size} new issue${added.size === 1 ? "" : "s"} on ${name}.` : `No new issues for ${name}.`;
   const count = crawl.records.length;
   const sample = crawl.done ? "" : ` Checked ${count} page${count === 1 ? "" : "s"}. This site has more.`;
+  const old = unknownBefore.size;
+  const oldNote = old ? ` ${old} page${old === 1 ? "" : "s"} read for the first time ${old === 1 ? "is" : "are"} broken or set to noindex. That may not be new. Run an audit to see ${old === 1 ? "it" : "them"}.` : "";
   const missed = previous ? ` Includes undelivered findings from ${state.pending[0].date}.` : "";
   const result = {
-    siteUrl, checkedAt, headline: warning + headline + sample + missed,
+    siteUrl, checkedAt, headline: warning + headline + sample + oldNote + missed,
     changes: state.pending.sort((a, b) => priority.indexOf(a.rule) - priority.indexOf(b.rule)),
     stillOpen: open.length ? `Still open since ${open.map((s) => s.date).sort()[0]}: ${open.length} (${[...new Set(open.map((s) => problems[s.rule][1]))].join(", ")}). ${examples(open.map((p) => p.url))}.` : undefined,
     recovered: recovered.length ? `Solved ${recovered.length}: ${examples(recovered)}.` : undefined,
