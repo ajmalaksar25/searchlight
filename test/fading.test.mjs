@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { account, call, web } from "../test-support/one-site.mjs";
@@ -30,8 +31,9 @@ function traffic(before, now, { year = before, queries, first = "2025-10-01", to
       return Promise.resolve(queries?.(page, current, body) ?? []).then((rows) => ({ rows }));
     }
     if (!body.dimensions.length) return { rows: [{ clicks: totals?.[body.startDate] ?? (current ? 6500 : 7000) }] };
-    if (body.startDate === "2025-10-01") return { rows: year };
-    return { rows: current ? now : before };
+    const rows = current ? now : body.startDate === "2025-10-01" ? year : before;
+    if (rows instanceof Error) throw rows;
+    return { rows: rows.slice(body.startRow, body.startRow + body.rowLimit) };
   });
 }
 
@@ -124,8 +126,6 @@ test("a saved crawl from before date checks still loads. Failed reads do not tur
   assert.deepEqual(result.search.missingSearchDetail, [root]);
   assert.match(result.note, /730 days old/);
   assert.match(result.search.windows.comparison, /preceding/);
-  traffic([row("", 90)], []);
-  assert.match((await report()).search.note, /no reliable comparison/);
 });
 
 test("conflicting edit dates and hidden or unrelated dates cannot establish a page's age", async () => {
@@ -146,15 +146,19 @@ test("conflicting edit dates and hidden or unrelated dates cannot establish a pa
   assert.deepEqual(search.pages.map((p) => p.lastChange), ["not known", "not known", { source: "time", date: "2024-03-02" }]);
 });
 
-test("zero clicks with impressions is a loss. An absent page or missing position cannot establish why", async () => {
+test("missing rows and measured zeros share ordering and pagination but keep distinct labels", async () => {
   web({ [feed]: "[]", [root]: modified("2023-05-01") });
   await crawlSite(root, { reset: true });
   traffic([row("", 80), row("missing", 400)], [row("", 0, 800, null)]);
   const { search } = await report({ limit: 1 });
-  assert.equal(search.total, 1);
-  assert.equal(search.pages[0].clicksLost, 80);
-  assert.match(search.pages[0].signal, /no single reason/i);
-  assert.equal(search.noCurrentRow.examples[0].page, root + "missing");
+  assert.equal(search.total, 2);
+  assert.equal(search.pages[0].clicksLost, 400);
+  assert.equal(search.pages[0].clicks.now, null);
+  assert.match(search.note, /missing|no longer reported/i);
+  const next = (await report({ limit: 1, offset: search.nextOffset })).search;
+  assert.equal(next.pages[0].clicks.now, 0);
+  assert.equal(next.pages[0].clicksLost, 80);
+  assert.match(next.pages[0].signal, /no single reason/i);
 });
 
 test("signed out, a sitemap index keeps each child's dates separate and leaves an honest file quiet", async () => {
@@ -185,16 +189,16 @@ test("signed out, a sitemap index keeps each child's dates separate and leaves a
 test("future dates and dates much newer than a page are reported with their own evidence even in a sample", async () => {
   logout();
   web({
-    [root]: modified("2021-12-31"),
-    [sitemap]: xml({ "": "2026-12-01", later: "2028-02-01", invalid: "2026-01-12T04:00:00", missing: null, unvisited: "2025-01-01" }),
+    [root]: "home", [root + "guide"]: modified("2021-12-31"),
+    [sitemap]: xml({ guide: "2026-12-01", later: "2028-02-01", invalid: "2026-01-12T04:00:00", missing: null, unvisited: "2025-01-01" }),
   });
-  await crawlSite(root, { reset: true, maxPages: 2 });
+  await crawlSite(root, { reset: true, maxPages: 3 });
   const { note, sitemaps } = await report();
   assert.match(note, /sample/);
   assert.equal(sitemaps.datedEntries, 2);
   assert.equal(readSiteJson(root, "crawl-state.json").sitemapDates[0].lastmod[root + "unvisited"], undefined);
   const newer = sitemaps.findings.find((f) => /newer/.test(f.reason));
-  assert.deepEqual(newer.examples[0], { page: root, lastmod: "2026-12-01", pageModified: { date: "2021-12-31", source: "article:modified_time" } });
+  assert.deepEqual(newer.examples[0], { page: root + "guide", lastmod: "2026-12-01", pageModified: { date: "2021-12-31", source: "article:modified_time" } });
   assert.equal(sitemaps.findings.find((f) => /future/.test(f.reason)).examples[0].page, root + "later");
   await crawlSite(root);
   assert.equal((await report()).sitemaps.datedEntries, 3);
@@ -202,18 +206,20 @@ test("future dates and dates much newer than a page are reported with their own 
 
 test("today on one crawl is fine. Following the day of two crawls is worth checking", async (t) => {
   logout();
-  const pages = { [root]: "home", [sitemap]: xml({ "": "2027-01-01", guide: "2024-01-01" }) };
+  const pages = { [root]: "home", [root + "guide"]: modified("2026-12-25"), [sitemap]: xml({ "": "2027-01-01", guide: "2027-01-01" }) };
   web(pages);
   await crawlSite(root, { reset: true });
   assert.deepEqual((await report()).sitemaps.findings, []);
   t.mock.timers.tick(86400000);
-  pages[sitemap] = xml({ "": "2027-01-02", guide: "2024-01-01" });
+  pages[sitemap] = xml({ "": "2027-01-02", guide: "2027-01-02" });
   await crawlSite(root, { reset: true });
   t.mock.timers.tick(86400000);
   const { sitemaps } = await report();
   assert.equal(sitemaps.findings.length, 1);
   assert.match(sitemaps.findings[0].reason, /crawl twice/);
   assert.equal(sitemaps.findings[0].examples[0].previous.lastmod, "2027-01-01");
+  assert.equal(sitemaps.findings[0].count, 1);
+  assert.equal(sitemaps.findings[0].examples[0].page, root + "guide");
 });
 
 test("the biggest losses come first regardless of the age of the page", async () => {
@@ -274,7 +280,7 @@ test("partial history uses the full preceding period and no incomplete compariso
   const calls = read("2025-10-11");
   const { search } = await report();
   assert.equal(search.pages[0].clicksLost, 75);
-  assert.match(search.windows.comparison, /seasonal/i);
+  assert.match(search.windows.comparison, /first day.*seasonal/i);
   assert.equal(calls.filter(({ body }) => body?.dimensions[0] === "date" && !body.dataState).length, 1);
   read("2026-07-04");
   const missing = (await report()).search;
@@ -291,7 +297,7 @@ test("a new page uses the preceding period even if the rest of the site has last
 });
 
 test("a fall of half a place in the top three matters. Separate demand, click rate and mixed changes", async () => {
-  await garden({});
+  await garden({ rank: "rank", demand: "demand", rate: "rate", mixed: "mixed" });
   traffic(["rank", "demand", "rate", "mixed"].map((p) => row(p, 100, 1000, 2)),
     [row("rank", 40, 1000, 2.5), row("demand", 40, 500, 2), row("rate", 40, 850, 2), row("mixed", 40, 700, 2)]);
   const { pages } = (await report()).search;
@@ -405,3 +411,176 @@ test("sitemap times may omit seconds and dates one day ahead allow for time zone
   assert.equal(sitemaps.datedEntries, 3);
   assert.deepEqual(sitemaps.findings[0].examples.map((e) => e.page), [root + "c"]);
 });
+
+test("report large absolute losses and all smaller losses together", async () => {
+  await garden({ big: "big" });
+  const rows = (n) => Array.from({ length: 500 }, (_, i) => row("guide" + i, n));
+  traffic([row("big", 10000), ...rows(29)], [row("big", 7000), ...rows(0)]);
+  const { search } = await report();
+  assert.equal(search.pages[0].clicksLost, 3000);
+  assert.match(search.smallerLosses, /500 smaller pages lost 14,500 clicks together/);
+  assert.match(search.criteria, /30.*33%.*100.*2/);
+});
+
+test("a weak year-ago baseline falls back per page, including pages with no current row", async () => {
+  await garden({ a: "guide", b: "product" });
+  traffic([row("a", 5000), row("b", 90)], [row("a", 100)], { year: [row("a", 5), row("b", 60)] });
+  const { search } = await report();
+  assert.deepEqual(search.pages.map((p) => [p.clicksLost, p.comparison]), [[4900, "preceding 90 days"], [60, "last year"]]);
+  traffic([row("a", 5000)], []);
+  assert.equal((await report()).search.pages[0].clicksLost, 5000);
+});
+
+test("the destination's existing traffic cannot hide a redirect loss", async () => {
+  await garden({ old: move("") });
+  traffic([row("", 1000), row("old", 300)], [row("", 1000)]);
+  const { search } = await report();
+  assert.deepEqual(search.pages.map((p) => [p.page, p.clicksLost]), [[root + "old", 300]]);
+  assert.match(search.pages[0].signal, /redirect/);
+});
+
+test("a separate live slash address wins over a redirect on the other spelling", async () => {
+  await garden({ a: move("b"), "a/": "separate", b: "moved" });
+  traffic([row("a", 300), row("a/", 200)], [row("b", 300), row("a/", 50)]);
+  const { pages } = (await report()).search;
+  assert.equal(pages[0].page, root + "a/");
+  assert.equal(pages[0].clicksLost, 150);
+  assert.doesNotMatch(pages[0].signal, /redirect/);
+});
+
+test("a capped result or a short page sum warns that pages may be missing", async () => {
+  await garden({ a: "guide" });
+  const rows = Array.from({ length: 50000 }, (_, i) => row(i ? "p" + i : "a", i ? 0 : 10));
+  traffic([row("a", 100)], rows, { totals: { "2026-10-01": 10, "2025-10-01": 100, "2026-07-03": 100 } });
+  assert.match((await report()).search.note, /50,000.*pages may be missing/i);
+  traffic([row("a", 100)], [row("a", 10)]);
+  assert.match((await report()).search.note, /site total.*pages may be missing/i);
+});
+
+test("a failed year-ago request explains the switch", async () => {
+  await garden({ a: "guide" });
+  traffic([row("a", 100)], [row("a", 10)], { year: new Error("failed") });
+  const { search } = await report();
+  assert.match(search.windows.comparison, /could not read.*last year/i);
+  assert.equal(search.pages[0].comparison, "preceding 90 days");
+});
+
+test("resuming a finished crawl cannot make stale evidence look new", async (t) => {
+  t.mock.timers.setTime(Date.parse("2026-05-01T12:00Z"));
+  await garden({ a: modified("2026-04-30") });
+  t.mock.timers.tick(245 * 86400000);
+  assert.equal((await crawlSite(root)).crawledThisRun, 0);
+  traffic([row("a", 100)], [row("a", 10)]);
+  const { note, search } = await report();
+  assert.match(note, /245 days old/);
+  assert.equal(search.pages[0].checkedDaysAgo, 245);
+  assert.equal(search.pages[0].age, undefined);
+});
+
+test("unknown, blocked and refused pages do not get advice about the content", async () => {
+  const domain = "https://unchecked.test/";
+  web({ [domain]: "home", [feed]: "[]" });
+  traffic([row("a", 100)], [row("a", 10)]);
+  const missing = (await report({ siteUrl: domain })).search.pages[0];
+  assert.match(missing.signal, /not checked/i);
+  assert.match(missing.advice, /crawl_site/);
+  const asked = web({ [root]: "home", [root + "robots.txt"]: "User-agent: *\nDisallow: /private",
+    [root + "fail"]: { fails: true }, [root + "deny"]: { status: 403 }, [root + "wait"]: { status: 429 } });
+  await crawlSite(root, { reset: true });
+  const paths = ["private", "fail", "deny", "wait"];
+  traffic(paths.map((p) => row(p, 100)), paths.map((p) => row(p, 15)));
+  const { search } = await report();
+  assert.ok(!asked.includes(root + "private"));
+  for (const p of search.pages) {
+    assert.match(p.signal, /not checked|check was refused/i);
+    assert.doesNotMatch(p.advice, /removed|title|content/i);
+  }
+  assert.match(search.pages[0].signal, /robots.txt/);
+  assert.equal(search.unchecked, 4);
+});
+
+test("redirect evidence includes broken, hidden and looping destinations and a corroborated ranking drop", async () => {
+  await garden({ broken: move("gone"), hidden: move("secret"), secret: '<meta name="robots" content="noindex">',
+    loop: move("loop"), old: move("new"), new: "guide" });
+  const urls = ["broken", "hidden", "loop", "old"];
+  traffic(urls.map((p) => row(p, 150)), ["gone", "secret", "loop", "new"].map((p) => row(p, 20, 1000, 9)));
+  const { pages } = (await report()).search;
+  for (const [i, match] of [/redirect.*404/i, /redirect.*noindex/i, /loop/i, /redirect.*position fell/i].entries()) assert.match(pages[i].signal, match);
+});
+
+test("read old addresses in order of clicks, include a different canonical, and leave the saved crawl untouched", async () => {
+  const asked = web({ [root]: "home", [root + "big"]: '<link rel="canonical" href="/instead">', [root + "small"]: "text" });
+  await crawlSite(root, { reset: true });
+  traffic([row("small", 50), row("big", 500)], [row("small", 10), row("big", 10)]);
+  const { search } = await report();
+  assert.deepEqual(asked.filter((u) => /big|small/.test(u)), [root + "big", root + "small"]);
+  assert.equal(search.pages[0].canonical, root + "instead");
+  assert.equal(search.unchecked, 0);
+  assert.equal(loadCrawl(root)[root + "big"], undefined);
+});
+
+test("an old address still appears when its live check runs out of time", async (t) => {
+  await garden({});
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => ms === 20000 ? AbortSignal.abort() : timeout(ms));
+  traffic([row("archive", 200)], []);
+  const { search } = await report();
+  assert.equal(search.unchecked, 1);
+  assert.equal(search.pages[0].clicksLost, 200);
+  assert.match(search.pages[0].signal, /not checked/i);
+  assert.match(search.pages[0].advice, /crawl_site/);
+});
+
+test("edits on another mainEntityOfPage do not belong to this page", () => {
+  for (const other of [root + "other", { "@id": "/other" }]) {
+    const data = { "@type": "Article", mainEntityOfPage: other, dateModified: "2025-01-01" };
+    assert.equal(analyzeHtml(`<script type="application/ld+json">${JSON.stringify(data)}</script>`, { url: root }).modified, undefined);
+  }
+});
+
+test("a stable click rate or a huge shift in impressions makes position inconclusive", async () => {
+  await garden({ stable: "guide", shift: "topic" });
+  traffic([row("stable", 100, 1000, 5), row("shift", 100, 1000, 5)], [row("stable", 40, 400, 7.1), row("shift", 40, 20000, 7.1)]);
+  for (const p of (await report()).search.pages) assert.match(p.signal, /no single reason/i);
+});
+
+test("a recent shared launch date is quiet and a home page alone never triggers a warning", async () => {
+  const pages = { [root]: modified("2023-01-01"), [sitemap]: xml({ "": "2026-11-01" }) };
+  web(pages);
+  await crawlSite(root, { reset: true });
+  traffic([row("", 120)], [row("", 10)]);
+  const { search, sitemaps } = await report();
+  assert.deepEqual(sitemaps.findings, []);
+  assert.equal(search.pages[0].sitemapLastmod[0].suspect, false);
+  logout();
+  pages[sitemap] = xml(Object.fromEntries(["a", "b", "c", "d", "e"].map((p) => [p, "2026-12-29"])));
+  await crawlSite(root, { reset: true });
+  assert.deepEqual((await report()).sitemaps.findings, []);
+});
+
+for (const tag of ["time", "loc"]) {
+  test(`two MB of whitespace in ${tag} takes under a second`, async (t) => {
+    const module = new URL(tag === "time" ? "../dist/audit.js" : "../dist/util/web.js", import.meta.url);
+    const worker = new Worker(`
+      const { parentPort } = require("node:worker_threads");
+      import("${module.href}").then(({ analyzeHtml, extractLocs }) => {
+        const run = analyzeHtml ? (text) => analyzeHtml("<time>updated" + text + "x\\ny</time>", { url: "${root}" }).modified
+          : (text) => extractLocs("<loc>" + text)[0];
+        run(" ");
+        parentPort.postMessage("ready");
+        const start = performance.now();
+        parentPort.postMessage({ result: run(" ".repeat(2 * 1024 * 1024)), ms: performance.now() - start });
+      });
+    `, { eval: true });
+    t.after(() => worker.terminate());
+    const { result, ms } = await new Promise((resolve, reject) => {
+      worker.on("error", reject);
+      worker.once("message", () => {
+        const timer = setTimeout(() => reject(new Error("parser took over 1 second")), 1000);
+        worker.once("message", (r) => { clearTimeout(timer); resolve(r); });
+      });
+    });
+    assert.equal(result, undefined);
+    assert.ok(ms < 1000);
+  });
+}

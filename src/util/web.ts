@@ -144,9 +144,13 @@ export function decodeEntities(s: string): string {
 /** Extract and entity-decode every <loc> URL from a sitemap or sitemap-index XML body. */
 export function extractLocs(xml: string): string[] {
   const out: string[] = [];
-  const re = /<loc>\s*(?:<!\[CDATA\[\s*)?([^<]+?)\s*(?:\]\]>\s*)?<\/loc>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) out.push(decodeEntities(m[1]));
+  for (const entry of xml.split(/<loc>/i).slice(1)) {
+    const end = entry.search(/<\/loc>/i);
+    if (end < 0) continue;
+    const raw = entry.slice(0, end).trim();
+    const loc = raw.startsWith("<![CDATA[") && raw.endsWith("]]>") ? raw.slice(9, -3).trim() : raw;
+    if (loc && !loc.includes("<")) out.push(decodeEntities(loc));
+  }
   return out;
 }
 
@@ -156,7 +160,7 @@ const localTime = z.iso.datetime({ local: true });
 
 /** A sitemap timestamp needs a time zone. Pages sometimes give local time only. */
 export function modificationDay(value: unknown, sitemap = false): string | undefined {
-  if (typeof value !== "string") return;
+  if (typeof value !== "string" || value.length > 128) return;
   const text = value.trim().replace(/(T\d\d:\d\d)(?=Z|[+-]|$)/, "$1:00");
   if (day.safeParse(text).success) return text;
   if (timestamp.safeParse(text).success) return new Date(text).toJSON()?.slice(0, 10);

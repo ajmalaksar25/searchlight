@@ -228,7 +228,9 @@ export function analyzeHtml(
       const t = node["@type"];
       const types = Array.isArray(t) ? (t as string[]) : t ? [t as string] : [];
       jsonLdTypes.push(...types);
-      const elsewhere = typeof node.url === "string" && normKey(node.url, opts.url) !== normKey(opts.url);
+      const main = node.mainEntityOfPage as { "@id"?: string; url?: string } | string | undefined;
+      const addresses = [node.url, typeof main === "string" ? main : main?.["@id"] ?? main?.url];
+      const elsewhere = addresses.some((u) => typeof u === "string" && normKey(u, opts.url) !== normKey(opts.url));
       if (!elsewhere && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
         published ??= modificationDay(node.datePublished);
         remember(node.dateModified, "dateModified");
@@ -246,6 +248,7 @@ export function analyzeHtml(
   if (!modified.size) $("time").slice(0, 32).each((_, el) => {
     const time = $(el);
     const text = time.text().trim();
+    if (text.length > 128) return;
     const prop = time.attr("itemprop")?.toLowerCase();
     const label = el.previousSibling ? $(el.previousSibling).text().slice(-40) : "";
     const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);

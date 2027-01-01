@@ -630,6 +630,42 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
   state.frontier = [...seeds.values()];
 }
 
+function permissionCheck(robots: RobotsMap, budget?: AbortSignal) {
+  const asking = new Map<string, Promise<unknown>>(); // one request for robots.txt, however many pages wait for it
+  return async (url: string): Promise<boolean> => {
+    const origin = originOf(url);
+    if (origin && !robots[origin]) {
+      if (!asking.has(origin)) asking.set(origin, loadRobots(origin, robots, budget).catch(() => {}));
+      await asking.get(origin);
+    }
+    return !isDisallowed(url, robots);
+  };
+}
+
+/** Check former landing pages without changing the saved crawl or following their links. */
+export async function checkFormerPages(siteUrl: string, records: CrawlCache, urls: string[], budget: AbortSignal) {
+  const inSite = boundaryFor(siteUrl);
+  const mayRead = permissionCheck({}, budget);
+  const blocked = new Set<string>();
+  for (let i = 0; i < urls.length && !budget.aborted; i += CONCURRENCY) {
+    const start = Date.now();
+    await Promise.all(urls.slice(i, i + CONCURRENCY).map(async (url) => {
+      if (records[url] || !inSite(url)) return;
+      if (!(await mayRead(url))) return void blocked.add(url);
+      if (budget.aborted) return;
+      const fr = await fetchFollowing(url, inSite, mayRead, budget);
+      if (budget.aborted) return;
+      records[url] = analyze(url, 0, fr, inSite);
+      if (fr.landed && fr.chain.length && inSite(fr.finalUrl) && !records[fr.finalUrl]) {
+        records[fr.finalUrl] = analyze(fr.finalUrl, 0, { ...fr, chain: [] }, inSite);
+      }
+    }));
+    const wait = 600 - (Date.now() - start);
+    if (wait > 0 && i + CONCURRENCY < urls.length) await sleep(wait, undefined, { signal: budget }).catch(() => {});
+  }
+  return blocked;
+}
+
 /** Advance (or start) the crawl by up to maxPages this run. Resumable across calls. */
 export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promise<CrawlProgress> {
   const budget = opts.timeBudgetMs === undefined ? undefined : AbortSignal.timeout(opts.timeBudgetMs);
@@ -662,15 +698,7 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
   const { robots } = state;
-  const asking = new Map<string, Promise<unknown>>(); // one request for robots.txt, however many pages wait for it
-  const mayRead = async (url: string): Promise<boolean> => {
-    const origin = originOf(url);
-    if (origin && !robots[origin]) {
-      if (!asking.has(origin)) asking.set(origin, loadRobots(origin, robots, budget).catch(() => {}));
-      await asking.get(origin);
-    }
-    return !isDisallowed(url, robots);
-  };
+  const mayRead = permissionCheck(robots, budget);
 
   while (!budget?.aborted && state.frontier.length > 0 && crawledThisRun < maxPages && total < CRAWL_CAP) {
     const batch: Queued[] = [];
