@@ -336,7 +336,13 @@ export function analyzeHtml(
 
   const hasScripts = $("script").not('[type="application/ld+json" i]').length > 0;
   $("script, style, noscript, template").remove();
-  const wordCount = ($("body").text().trim().match(/\S+/g) || []).length;
+  // Counted piece by piece: pages are often sent without spaces between elements.
+  let wordCount = 0;
+  for (const open = $("body").toArray() as unknown as Node[]; open.length; ) {
+    const { type, data, children } = open.pop()!;
+    if (type === "text") wordCount += data?.match(/\S+/g)?.length ?? 0;
+    for (const child of children ?? []) open.push(child);
+  }
   const scriptOnly = hasScripts && wordCount < 20;
 
   return {

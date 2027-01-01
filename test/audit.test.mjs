@@ -149,3 +149,8 @@ test("auditPage with text says why words are missing, and doesn't read a file as
     globalThis.fetch = real;
   }
 });
+
+test("words in elements without a space between them are counted one by one", () => {
+  const html = "<html><body><h1><span>Starts with</span><span>ready data</span></h1><p>Two words</p><p>and <b>three</b> more</p><script>not these words</script></body></html>";
+  assert.equal(analyzeHtml(html, { url: "https://x.com/" }).wordCount, 9);
+});
