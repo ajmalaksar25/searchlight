@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
 import { analyzeHtml, hasRobotsDirective, rulesForGoogle, type PageSignals } from "./audit.js";
-import { boundaryFor, requestSignal, fetchText, readText, PAGE_LIMIT, extractLocs, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
+import { boundaryFor, requestSignal, fetchText, readText, PAGE_LIMIT, extractLocs, modificationDay, parseRobotsGroups, robotsBlocks, siteDomainName } from "./util/web.js";
 export { boundaryFor };
 
 /**
@@ -48,6 +48,7 @@ export interface CrawlRecord {
   title: string | null;
   // Set on parsed pages only; absent in crawls saved by an older version.
   metaDescription?: string | null;
+  modified?: PageSignals["modified"];
   h1Count?: number;
   scriptOnly?: true; // the HTML came without the page's text
   imagesNoAlt?: string[];
@@ -76,6 +77,7 @@ export type CrawlCache = Record<string, CrawlRecord>;
 interface Queued {
   url: string;
   depth: number;
+  dates?: [number, string][]; // sitemap index and date, until this address is read
   /** It gave no answer once already. */
   again?: true;
 }
@@ -89,6 +91,7 @@ interface CrawlState {
   robots: RobotsMap;
   origins: string[];
   pendingSeeds?: Seed[];
+  sitemapDates?: SitemapDates[];
   /** The images found, with what the server says about each; null until asked. */
   images?: ImageAnswers;
   /** How often a call ran out of time while waiting for an image. */
@@ -118,11 +121,18 @@ type Seed =
   | { kind: "google" }
   | { kind: "sitemap"; url: string; depth: number };
 
+interface SitemapDates {
+  url: string;
+  readOn: string;
+  lastmod: Record<string, string>;
+}
+
 interface Sitemap {
   pages: string[];
   children: string[];
   more: number; // child sitemaps beyond the limit
   valid: boolean; // false for a web page or other text at this address
+  lastmod?: Record<string, string>;
 }
 
 // ---------- URL helpers ----------
@@ -164,7 +174,7 @@ export interface Robots {
 /** Disallow/Allow paths of the `*` group + every Sitemap: directive. */
 export function parseRobots(text: string): Robots {
   const { disallow, allow } = parseRobotsGroups(text)["*"] ?? { disallow: [], allow: [] };
-  const sitemaps = [...text.matchAll(/^\s*sitemap\s*:\s*([^\s#]+)/gim)].map((m) => m[1]);
+  const sitemaps = [...text.matchAll(/^[ \t\uFEFF]*sitemap[ \t]*:[ \t]*([^\s#]+)/gim)].map((m) => m[1]);
   return { disallow, allow, sitemaps };
 }
 
@@ -200,12 +210,25 @@ async function loadRobots(origin: string, robots: RobotsMap, budget?: AbortSigna
   }
 }
 
-async function readSitemap(url: string, budget?: AbortSignal): Promise<Sitemap> {
+async function readSitemap(url: string, budget?: AbortSignal, inSite?: (url: string) => boolean): Promise<Sitemap> {
   const xml = await fetchText(url, UA, budget);
   const locs = extractLocs(xml).map((loc) => normalize(loc, url)).filter((u): u is string => !!u);
-  return /<sitemapindex[\s>]/i.test(xml)
-    ? { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS), valid: true }
-    : { pages: locs, children: [], more: 0, valid: isSitemap(xml) };
+  if (/<sitemapindex[\s>]/i.test(xml)) {
+    return { pages: [], children: locs.slice(0, MAX_CHILD_SITEMAPS), more: Math.max(0, locs.length - MAX_CHILD_SITEMAPS), valid: true };
+  }
+  const lastmod: Record<string, string> = {};
+  if (inSite && /<lastmod>/i.test(xml)) {
+    // Match within one entry. A missing date must not shift every date that follows it.
+    for (const entry of xml.split(/<url(?=[\s>])/i)) {
+      if (!/<\/url>/i.test(entry)) continue;
+      const date = modificationDay(/<lastmod>([^<]+)<\/lastmod>/i.exec(entry)?.[1], true);
+      if (!date) continue;
+      const [loc] = extractLocs(entry);
+      const page = loc && normalize(loc, url);
+      if (page && inSite(page)) lastmod[page] = date;
+    }
+  }
+  return { pages: locs, children: [], more: 0, valid: isSitemap(xml), lastmod };
 }
 
 export const isGone = (status?: number): boolean => status === 404 || status === 410;
@@ -461,6 +484,7 @@ function analyze(
     }
     if (fr.cut) rec.tooLarge = true;
     rec.title = sig.title;
+    if (sig.modified) rec.modified = sig.modified;
     rec.metaDescription = sig.metaDescription;
     rec.h1Count = sig.h1Count;
     if (sig.scriptOnly) rec.scriptOnly = true;
@@ -489,10 +513,13 @@ export function loadCrawl(siteUrl: string): CrawlCache {
 }
 
 /** When the latest crawl last ran, and whether it visited everything it found. */
-export function crawlStatus(siteUrl: string): { crawledAt?: string; done: boolean; remaining: number } {
-  const state = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null);
+function statusOf(state: CrawlState | null) {
   const remaining = state?.frontier.length ?? 0;
   return { crawledAt: state?.lastRunAt, done: !!state?.done && !remaining && !state.pendingSeeds?.length, remaining };
+}
+
+export function crawlStatus(siteUrl: string) {
+  return statusOf(readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null));
 }
 
 /** A crawl with all that a later comparison needs. */
@@ -502,11 +529,12 @@ export interface Crawl {
   remaining?: number;
   records: CrawlCache;
   images?: ImageAnswers; // what the servers said about the images on its pages
+  sitemapDates?: SitemapDates[];
 }
 
 export function latestCrawl(siteUrl: string): Crawl {
-  const images = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null)?.images;
-  return { ...crawlStatus(siteUrl), records: loadCrawl(siteUrl), images };
+  const state = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null);
+  return { ...statusOf(state), records: loadCrawl(siteUrl), images: state?.images, sitemapDates: state?.sitemapDates };
 }
 
 export function loadPreviousCrawl(siteUrl: string): Crawl | null {
@@ -546,7 +574,10 @@ const seedUrl = (s: Seed) => (s.kind === "sitemap" ? s.url : s.kind === "robots"
 async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string) => boolean, budget?: AbortSignal, onError?: (e: unknown) => void) {
   const pending = state.pendingSeeds;
   if (!pending?.length) return;
-  const seeds = new Set(state.frontier.map((item) => item.url));
+  const seeds = new Map(state.frontier.map((item) => [item.url, item]));
+  const add = (url: string) => {
+    if (inSite(url) && !seeds.has(url)) seeds.set(url, { url, depth: 0 });
+  };
   const maps = new Set(pending.flatMap((s) => s.kind === "sitemap" ? [s.url] : []));
   const enqueue = (url: string, depth = 0) => {
     if (maps.has(url)) return;
@@ -565,7 +596,7 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
       }
       if (budget?.aborted) break;
       if (!missing) {
-        seeds.add(seed.origin + "/");
+        add(seed.origin + "/");
         for (const url of sitemaps) enqueue(url);
         enqueue(seed.origin + "/sitemap.xml");
       }
@@ -579,19 +610,63 @@ async function seedCrawl(siteUrl: string, state: CrawlState, inSite: (u: string)
       ]) : request);
       if (budget?.aborted) break;
       for (const url of sitemaps) enqueue(url);
-      for (const url of candidates) seeds.add(normalize(url, siteUrl) ?? url);
+      for (const url of candidates) add(normalize(url, siteUrl) ?? url);
     } else {
-      const map = await readSitemap(seed.url, budget).catch(() => null);
+      const map = await readSitemap(seed.url, budget, inSite).catch(() => null);
       if (budget?.aborted) break;
       if (map) {
-        for (const url of map.pages) if (inSite(url)) seeds.add(url);
+        for (const url of map.pages) add(url);
+        if (map.valid && map.lastmod && map.pages.some(inSite)) {
+          const index = (state.sitemapDates ??= []).push({ url: seed.url, readOn: new Date().toISOString().slice(0, 10), lastmod: {} }) - 1;
+          for (const [url, date] of Object.entries(map.lastmod)) {
+            const item = seeds.get(url);
+            if (item) (item.dates ??= []).push([index, date]);
+          }
+        }
         if (seed.depth < 2) for (const url of map.children) enqueue(url, seed.depth + 1);
         if (map.more) (state.leftOut ??= []).push(`${map.more} more sitemaps listed in ${seed.url} were not read.`);
       }
     }
     pending.shift();
   }
-  state.frontier = [...seeds].filter(inSite).map((url) => ({ url, depth: 0 }));
+  state.frontier = [...seeds.values()];
+}
+
+function permissionCheck(robots: RobotsMap, budget?: AbortSignal) {
+  const asking = new Map<string, Promise<unknown>>(); // one request for robots.txt, however many pages wait for it
+  return async (url: string): Promise<boolean> => {
+    const origin = originOf(url);
+    if (origin && !robots[origin]) {
+      if (!asking.has(origin)) asking.set(origin, loadRobots(origin, robots, budget).catch(() => {}));
+      await asking.get(origin);
+    }
+    return !isDisallowed(url, robots);
+  };
+}
+
+/** Check former landing pages without changing the saved crawl or following their links. */
+export async function checkFormerPages(siteUrl: string, records: CrawlCache, urls: string[], budget: AbortSignal) {
+  const inSite = boundaryFor(siteUrl);
+  const mayRead = permissionCheck({}, budget);
+  const blocked = new Set<string>();
+  for (let i = 0; i < urls.length && !budget.aborted; i += CONCURRENCY) {
+    const start = Date.now();
+    await Promise.all(urls.slice(i, i + CONCURRENCY).map(async (url) => {
+      if (records[url] || !inSite(url)) return;
+      if (!(await mayRead(url))) return void blocked.add(url);
+      if (budget.aborted) return;
+      const one = AbortSignal.any([budget, AbortSignal.timeout(5_000)]); // a silent address must not use up everyone's time
+      const fr = await fetchFollowing(url, inSite, mayRead, one);
+      if (one.aborted) return;
+      records[url] = analyze(url, 0, fr, inSite);
+      if (fr.landed && fr.chain.length && inSite(fr.finalUrl) && !records[fr.finalUrl]) {
+        records[fr.finalUrl] = analyze(fr.finalUrl, 0, { ...fr, chain: [] }, inSite);
+      }
+    }));
+    const wait = 600 - (Date.now() - start);
+    if (wait > 0 && i + CONCURRENCY < urls.length) await sleep(wait, undefined, { signal: budget }).catch(() => {});
+  }
+  return blocked;
 }
 
 async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[], later: string[] = [], onError?: (e: unknown) => void) {
@@ -612,7 +687,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
     const frontier = watchUrls
       ? [siteDomainName(siteUrl) ? origins[0] + "/" : siteUrl, ...watchUrls].map((url) => ({ url, depth: 0 }))
       : siteDomainName(siteUrl) ? [] : [{ url: siteUrl, depth: 0 }];
-    state = { seededAt: new Date().toISOString(), done: false, frontier, robots: {}, origins, pendingSeeds };
+    state = { seededAt: new Date().toISOString(), done: false, frontier, robots: {}, origins, pendingSeeds, sitemapDates: [] };
     cache = {};
     seededThisRun = true;
   }
@@ -627,15 +702,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   let total = Object.keys(cache).length; // running count (avoids O(n) recompute per batch)
 
   const { robots } = state;
-  const asking = new Map<string, Promise<unknown>>(); // one request for robots.txt, however many pages wait for it
-  const mayRead = async (url: string): Promise<boolean> => {
-    const origin = originOf(url);
-    if (origin && !robots[origin]) {
-      if (!asking.has(origin)) asking.set(origin, loadRobots(origin, robots, budget).catch(() => {}));
-      await asking.get(origin);
-    }
-    return !isDisallowed(url, robots);
-  };
+  const mayRead = permissionCheck(robots, budget);
 
   const retries: Queued[] = [];
   while (!budget?.aborted && (state.frontier.length || retries.length || later.length) && crawledThisRun < maxPages && total < CRAWL_CAP) {
@@ -694,6 +761,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
       queued.delete(rec.url);
       if (!cache[rec.url]) total++;
       cache[rec.url] = rec;
+      for (const [index, date] of batch[i].dates ?? []) state.sitemapDates![index].lastmod[rec.url] = date;
       crawledThisRun++;
       if (rec.status === 0) errors++;
       // enqueue freshly discovered internal links (and the resolved finalUrl)
@@ -718,6 +786,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   }
 
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
+  if (capped) for (const item of state.frontier) delete item.dates;
   const allRead = !state.pendingSeeds?.length && !later.length && (state.frontier.length === 0 || capped);
   if (allRead && !watchUrls) await checkImages(state, cache, inSite, budget);
   const imagesLeft = allRead ? Object.values(state.images ?? {}).filter((answer) => !answer).length : 0;
