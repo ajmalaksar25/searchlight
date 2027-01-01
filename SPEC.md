@@ -398,6 +398,7 @@ All tools return `content: [{ type: "text", text }]`. On error, same shape with 
 - **`find_opportunities`** — `{ siteUrl, dimension?=query, days?=90, minImpressions?=50, limit?=25 }`. Flags **striking distance** (avg position 5–20, score `impressions*(21-position)`) and **low CTR on page one** (`position<=10 && ctr<0.02 && impressions>=2*minImpressions`, `+impressions*5`). Returns ranked rows with `opportunityScore`, `reasons[]`, and a "what to do" note.
 - **`compare_periods`** — `{ siteUrl, dimension?=query, days?=28, limit?=10 }`. Last N vs preceding N days: `{ windows, totals, gainers[], losers[] }`. `totals` are site-wide (queried without a dimension), not the sum of the rows.
 
+- **`change_result`** takes `{ siteUrl?, urls?, date?, compareWith?, days?=28 }`. Compare 7, 14, 28 or 56 days on either side of an edit, skipping the edit day. Use the latest dated pages in `work_log` when omitted. Compare with similar pages or the rest of the site and list overlapping work and Google updates.
 - **`fading_pages`** — `{ siteUrl, limit?=10, offset? }`. Needs a crawl. Pages that lost clicks over 90 days (against the same days last year, else the 90 days before), the searches that fell, the last edit the page states, and sitemap `lastmod` dates that disagree with the pages. The sitemap part works signed out.
 
 ### Coverage / indexing (§7)

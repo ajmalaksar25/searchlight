@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ok, fail, round } from "../util/result.js";
 import { runSearchAnalytics, allSearchRows, rowsToObjects, lastDays, latestFinalDay } from "../gsc.js";
 import { reportWindows } from "../clientreport.js";
+import { changeResult } from "../changeresult.js";
 import { fadingPages } from "../fading.js";
 import { updateCaveat } from "../ranking.js";
 import { siteTrafficScope } from "../traffic.js";
@@ -102,6 +103,31 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, limit, offset }) => {
       try {
         return ok(await fadingPages(ctx.resolveSite(siteUrl).siteUrl, limit, offset));
+      } catch (e) {
+        return fail(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "change_result",
+    {
+      title: "Did a page change help?",
+      description: "Compare whole weeks of Google Search traffic before and after a change, skipping the day it went live. No saved snapshot needed.",
+      annotations: { readOnlyHint: true },
+      inputSchema: {
+        siteUrl: siteUrlOptional,
+        urls: z.array(z.httpUrl()).min(1).max(20).optional().describe(
+          "Full page addresses. Group pages that moved clicks between each other. Defaults to the pages in work_log for that day."
+        ),
+        date: z.iso.date().optional().describe("Day the change went live, YYYY-MM-DD. Defaults to the latest work_log entry with a page address."),
+        compareWith: z.array(z.httpUrl()).min(1).max(20).optional().describe("Full addresses of similar pages you left alone. Defaults to the rest of the site."),
+        days: z.literal([7, 14, 28, 56]).optional().describe("Days on each side. Default 28."),
+      },
+    },
+    async ({ siteUrl, ...options }) => {
+      try {
+        return ok(await changeResult(ctx.resolveSite(siteUrl).siteUrl, options));
       } catch (e) {
         return fail(e);
       }

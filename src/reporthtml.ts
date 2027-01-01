@@ -1,6 +1,6 @@
 import { siteName } from "./util/web.js";
 import { isBrand, type ClientProfile } from "./clients.js";
-import { SMALL_CLICKS, type Pair, type ReportData, type ReportRow, type Window } from "./clientreport.js";
+import { SMALL_CLICKS, SMALL_IMPRESSIONS, type Pair, type ReportData, type ReportRow, type Window } from "./clientreport.js";
 import { field, palette, tally, unitFor } from "./reportdraw.js";
 import { fontFor } from "./reportfont.js";
 
@@ -70,8 +70,6 @@ const CLIENT_WORDS: Record<string, [string, string]> = {
   "links:orphan": ["Pages nothing links to", "Visitors can't reach these pages from the rest of the website, and Google finds them late."],
 };
 
-/** Under this, and under SMALL_CLICKS, a number is chance and not a trend. */
-const SMALL_IMPRESSIONS = 100;
 const TOO_SMALL = "These numbers are still too small to show a trend.";
 
 const lower = (label: string) => (/^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label);
