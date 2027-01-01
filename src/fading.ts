@@ -126,7 +126,9 @@ function pageGroups(crawl: Crawl) {
     }
     return pages;
   };
-  return { record, group };
+  /** Not crawled, while another spelling of it is and calls itself the real one: this can be a page of its own. */
+  const unread = (url: string) => !crawl.records[url] && separate.has(spelling(url));
+  return { record, group, unread };
 }
 
 interface Page {
@@ -278,7 +280,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const counts = (before: number, after: number) => before >= MIN_CLICKS && matters(before, after) &&
     ((before - after) / before >= LARGE_CHANGE || before - after >= BIG_LOSS);
   const weigh = () => {
-    const { group, record } = pageGroups(crawl);
+    const { group, record, unread } = pageGroups(crawl);
     const [pages, previous, annual] = [now.rows, prior.rows, year?.rows ?? []].map(group);
     const fallen = [], recent: Small[] = [], small: Small[] = [], other = { before: 0, now: 0 };
     for (const key of new Set([...annual.keys(), ...previous.keys(), ...pages.keys()])) {
@@ -298,7 +300,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
       else if (was && matters(was.clicks, after)) small.push(line(was));
     }
     for (const list of [fallen, recent, small]) list.sort((a, b) => b.clicksLost - a.clicksLost);
-    return { fallen, recent, small, other, record };
+    return { fallen, recent, small, other, record, unread };
   };
 
   // An old address that is not in the crawl may have moved. Look before calling its clicks lost.
@@ -307,8 +309,10 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const byUrl = (rows: AnalyticsRow[] = []) => new Map(rows.map((r) => [r.keys?.[0], r.clicks ?? 0]));
   const [nowBy, priorBy, yearBy] = [now.rows, prior.rows, year?.rows].map(byUrl);
   const lost = (url: string) => Math.max(priorBy.get(url) ?? 0, yearBy.get(url) ?? 0) - (nowBy.get(url) ?? 0);
-  const absent = [...new Set([...priorBy.keys(), ...yearBy.keys()])]
-    .filter((url): url is string => !!url && !crawl.records[url] && lost(url) >= WORTH_A_LOOK).sort((a, b) => lost(b) - lost(a));
+  const change = (url: string) => Math.abs(lost(url));
+  const absent = [...new Set([...priorBy.keys(), ...yearBy.keys(), ...nowBy.keys()])]
+    .filter((url): url is string => !!url && !crawl.records[url] && (lost(url) >= WORTH_A_LOOK || (change(url) >= WORTH_A_LOOK && result.unread(url))))
+    .sort((a, b) => change(b) - change(a));
   const blocked = crawl.crawledAt && absent.length ? await former(siteUrl, crawl, absent.slice(0, FORMER_LIMIT), signal) : new Set<string>();
   const followed = absent.filter((url) => crawl.records[url] || blocked.has(url)).length;
   if (absent.length) result = weigh();
@@ -341,7 +345,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     const r = record(url);
     return !r?.status || r.error || [401, 403, 429].includes(r.status);
   }).length;
-  if (crawl.crawledAt && followed < absent.length) notes.add(`We could follow ${followed} of ${absent.length} old addresses. Pages in this list that were not checked may have moved.`);
+  if (crawl.crawledAt && followed < absent.length) notes.add(`We could follow ${followed} of ${absent.length} addresses that are not in the crawl. Pages in this list that were not checked may have moved.`);
   const mixed = main !== prior && losses.some((p) => p.previous === preceding);
   const why = !covers(lastYear) ? `Google's numbers for this site start on ${first}, so last year can't be compared.`
     : !year ? "Could not read last year's numbers." : "Google returned no pages last year.";

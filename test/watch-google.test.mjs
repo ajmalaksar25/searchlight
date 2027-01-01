@@ -225,3 +225,18 @@ for (const stale of [true, false]) test("uncollected results after " + (stale ? 
   assert.match(r.recovered, /solved/i);
   if (!stale) assert.match(r.headline, /Checked 1 page/);
 });
+
+test("asking again never goes past 500 inspections", async (t) => {
+  const u = "https://quota.test/";
+  const names = Array.from({ length: 504 }, (_, i) => "p" + i);
+  web({ [u]: full(names.map(link).join("")), ...Object.fromEntries(names.map((n) => [u + n, full()])) });
+  let calls = 0;
+  account([u], (_, body) => {
+    if (!body?.inspectionUrl) return;
+    return calls++ ? pass(true) : new Promise(() => {});
+  });
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms === 20000 ? 50 : ms, ...args));
+  await watch(u, 505);
+  assert.equal(calls, 500);
+});

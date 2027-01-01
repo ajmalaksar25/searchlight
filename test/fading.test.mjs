@@ -658,7 +658,7 @@ test("look up at most 50 old addresses and say so", async () => {
   const { search } = await report();
   assert.equal(asked.filter((u) => /\/p\d+$/.test(u)).length, 50);
   assert.equal(search.unchecked, 20);
-  assert.match(search.note, /follow 50 of 70 old addresses/);
+  assert.match(search.note, /follow 50 of 70 addresses/);
 });
 
 test("a page's own JSON-LD counts when it lists its addresses or carries its own @id", () => {
@@ -714,6 +714,14 @@ test("two live pages that differ only by a slash stay apart when each calls itse
   assert.deepEqual((await report()).search.pages.map((p) => [p.page, p.clicksLost]), [[root + "store", 500]]);
 });
 
+test("a second spelling that was not crawled is read before its clicks are added to the first", async () => {
+  const own = (path) => `<link rel="canonical" href="${root + path}">`;
+  await garden({ "store/": own("store/") });
+  web({ [root]: "home", [root + "store/"]: own("store/"), [root + "store"]: own("store") });
+  traffic([row("store/", 500)], [row("store", 500)]);
+  assert.deepEqual((await report()).search.pages.map((p) => [p.page, p.clicksLost]), [[root + "store/", 500]]);
+});
+
 test("the sum of the other pages uses one period", async () => {
   await garden({ a: "a", b: "b" });
   traffic([row("a", 200), row("b", 1000)], [row("a", 1000), row("b", 910)], { year: [row("a", 1000)] });
@@ -724,5 +732,8 @@ test("a sidebar article's dates do not belong to the page", () => {
   const meta = (date) => `<meta itemprop="dateModified" content="${date}">`;
   const date = (html) => analyzeHtml(html, { url: root }).modified?.date;
   assert.equal(date(`<aside><article>${meta("2023-01-01")}</article></aside><article>${meta("2026-05-01")}</article>`), "2026-05-01");
+  const ld = (date) => `<script type="application/ld+json">{"@type":"Article","dateModified":"${date}"}</script>`;
+  assert.equal(date(`<aside>${ld("2024-02-03")}</aside><article>text</article>`), undefined);
+  assert.equal(date(`<article>${ld("2024-02-03")}</article>`), "2024-02-03");
   assert.equal(date(`<div class="sidebar">${meta("2023-01-01")}</div><p>text</p>`), undefined);
 });

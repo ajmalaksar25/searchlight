@@ -340,3 +340,66 @@ test("three pages sent home over three weeks are reported together", async (t) =
   }
   assert.deepEqual(seen, [0, 0, 3]);
 });
+
+test("open problems leave places for pages nobody has read yet", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  for (const sitemap of [false, true]) {
+    const u = `https://places-${sitemap}.test/`;
+    const names = ["a", "b", "c", "d", "e", "new", "later"];
+    const pages = { [u]: full(sitemap ? "" : names.map(link).join("")), ...Object.fromEntries(names.map((n) => [u + n, full()])) };
+    if (sitemap) pages[u + "sitemap.xml"] = `<urlset>${names.map((n) => `<url><loc>${u + n}</loc></url>`).join("")}</urlset>`;
+    const asked = web(pages);
+    await watch(u, 6);
+    for (const key of Object.keys(pages)) if (!key.endsWith("xml")) pages[key] = pages[key] + noindex;
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(week);
+      await watch(u, 6);
+    }
+    for (const n of names) assert.ok(asked.includes(u + n), `${n}, sitemap ${sitemap}`);
+  }
+});
+
+test("a working www address does not hide that the other one leads away", async () => {
+  const site = "sc-domain:variant.test";
+  const pages = { "https://variant.test/": full('<a href="https://www.variant.test/">www</a>'), "https://www.variant.test/": full('<a href="https://variant.test/">home</a>') };
+  web(pages);
+  assert.deepEqual((await watch(site)).changes, []);
+  assert.deepEqual((await watch(site)).changes, []);
+  for (const from of ["https://variant.test/", "https://www.variant.test/"]) {
+    const before = pages[from];
+    pages[from] = redirect("https://off.test/");
+    const r = await watch(site);
+    assert.deepEqual(rules(r), ["redirect:variant"]);
+    assert.match(r.changes[0].pages[0].to, /off\.test/);
+    assert.deepEqual((await watch(site)).changes, []);
+    pages[from] = before;
+    assert.match((await watch(site)).recovered, /another site/);
+  }
+});
+
+test("a move to a sister subdomain is not another site, unless other people own the sisters", async () => {
+  for (const [from, to, alert] of [["shop.family.test", "docs.family.test", false], ["shop.family.test", "family.test", false], ["mine.github.io", "theirs.github.io", true], ["mine.co.uk", "theirs.co.uk", true]]) {
+    const u = `https://${from}/`;
+    const pages = { [u]: full(link("x")), [u + "x"]: full() };
+    web(pages);
+    await watch(u);
+    pages[u + "x"] = redirect(`https://${to}/x`);
+    assert.deepEqual(rules(await watch(u)), alert ? ["redirect:offsite"] : [], from + " to " + to);
+  }
+});
+
+test("pages sent home add up when each is read in a different week", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://slow-home.test/";
+  const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const pages = { [u]: full(names.map(link).join("")), ...Object.fromEntries(names.map((n) => [u + n, full()])) };
+  web(pages);
+  await watch(u, 9);
+  const counts = [];
+  for (let i = 0; i < 9; i++) {
+    if (i < 3) pages[u + ["c", "f", "h"][i]] = redirect("/");
+    t.mock.timers.tick(week);
+    for (const c of (await watch(u, 6)).changes) counts.push([c.rule, c.count]);
+  }
+  assert.deepEqual(counts, [["redirect:away", 3]]);
+});

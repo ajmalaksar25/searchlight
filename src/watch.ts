@@ -22,6 +22,7 @@ const problems = {
   "robots:blocked": ["robots", "Blocked by robots.txt", "Remove the matching Disallow rule if this page should be crawled."],
   "index:noindex": ["noindex", "Noindex added", "Remove noindex if this page should appear in search."],
   "redirect:offsite": ["redirect", "Pages redirected to another site", "Check who changed this. If it was not you, treat the site as hacked and restore it."],
+  "redirect:variant": ["variant", "An address of this site leads to another site", "Check the domain's DNS and redirects. If you did not change them, treat the site as hacked and restore it."],
   "redirect:away": ["redirect", "Pages redirected to the home page", "Check the destination and undo any unintended move."],
   "index:dropped": ["indexed", "Dropped out of Google", "Check the indexing reason and canonical in Search Console."],
   "traffic:site": ["clicks", "Site clicks down", "Compare queries and impressions in Search Console."],
@@ -113,7 +114,7 @@ async function indexing(siteUrl: string, urls: string[], onError: (e: unknown) =
       nextInspection = at + 101;
       if (at > now) await sleep(at - now);
       const result = await googleDeadline((signal) => inspectUrl(siteUrl, url, "en-US", signal)).catch((e) => {
-        if (again || reason(e) !== "time ran out" || queue.length >= first + RETRIES) onError(e);
+        if (again || reason(e) !== "time ran out" || queue.length >= Math.min(first + RETRIES, INSPECTIONS)) onError(e);
         else queue.push(url);
       });
       const verdict = result?.indexStatusResult?.verdict;
@@ -139,12 +140,17 @@ function inTurn(ids: string[], open: Set<string>, places: number, last: (id: str
   return { now, later: [...fine, ...known] };
 }
 
-/** The other site a page now leads to. A subdomain of the same site is not one. */
+// Names under these belong to different owners: country endings such as co.uk, and website hosts.
+const SHARED = /^(com?|net|org|gov|edu|ac)\.[a-z]{2}$|^(vercel|netlify|web|lovable|fly|onrender)\.(app|dev|com)$|^(github|webflow|gitlab)\.io$|^(pages|workers)\.dev$|^(myshopify|wordpress|blogspot|wixsite|squarespace|weebly|herokuapp)\.com$/;
+
+/** The other site a page now leads to. Subdomains of the same site are not one. */
 function otherSite(r: CrawlRecord) {
   const code = r.finalStatus ?? r.status;
   if (!r.redirectChain.length || r.redirectLoop || code < 300 || code >= 400) return;
   const [from, to] = [r.url, r.finalUrl].map((url) => new URL(url).hostname.replace(/^www\./, ""));
-  return ("." + to).endsWith("." + from) || ("." + from).endsWith("." + to) ? undefined : to;
+  const parent = from.split(".").slice(1).join(".");
+  const sisters = parent.includes(".") && !SHARED.test(parent) && ("." + to).endsWith("." + parent);
+  return sisters || ("." + to).endsWith("." + from) || ("." + from).endsWith("." + to) ? undefined : to;
 }
 
 export async function watchSite(siteUrl: string, maxPages = 150) {
@@ -220,9 +226,14 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   const moved = new Set<string>();
   const home = new Set<string>();
   const destinations = new Set<string>();
+  const strays = new Map<string, CrawlRecord | undefined>(); // with and without www: one can work while the other was taken over
   for (const r of crawl.records) {
     const id = pageKey(r.url);
     const other = pages.get(id);
+    if (other) {
+      const stray = [r, other].find((one) => otherSite(one));
+      strays.set(id, stray && [r, other].some(read) ? stray : strays.get(id));
+    }
     if (!other || (r.status === 200 && (other.status !== 200 || r.url === state.pages[id]?.url))) pages.set(id, r);
     if (!r.redirectChain.length) continue;
     const target = pageKey(r.finalUrl);
@@ -257,7 +268,6 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   }
   const inspect: string[] = [];
   const unchecked: string[] = [];
-  const massRedirect = [...home].filter((id) => state.pages[id]?.answers.redirect?.bad === false).length >= 3;
   for (const [id, r] of pages) {
     if (destinations.has(id) && !read(r)) continue;
     const { url } = r;
@@ -293,9 +303,10 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
       continue;
     }
     observe(url, "status:4xx", false);
-    // One page sent home is usually a choice. Keep counting, so three over several weeks are reported too.
-    if (!home.has(id) || massRedirect || page.answers.redirect?.bad !== false) {
-      observe(url, "redirect:away", home.has(id), "direct page", `redirects to ${r.finalUrl}`);
+    if (home.has(id) && page.answers.redirect?.bad === false) page.answers.home = { date: today, bad: true };
+    else {
+      delete page.answers.home;
+      observe(url, "redirect:away", home.has(id), "direct page", "redirects to the home page");
     }
     if (!r.noindex && r.metaDescription === undefined && r.contentType?.includes("text/html")) {
       unchecked.push(`${url} (empty page)`);
@@ -304,6 +315,13 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     if (id !== pageKey(r.finalUrl) && pages.has(pageKey(r.finalUrl))) continue;
     observe(r.finalUrl, "index:noindex", r.noindex, "indexing allowed", "noindex");
     if (r.status === 200 && !r.noindex) inspect.push(url);
+  }
+  // One page sent home is usually a choice. Three are reported together, also when they happened or were read weeks apart.
+  const sentHome = Object.values(state.pages).filter((p) => p.answers.home && p.answers.redirect?.bad === false);
+  if (sentHome.length >= 3) for (const { url } of sentHome) observe(url, "redirect:away", true, "direct page", "redirects to the home page");
+  for (const [id, stray] of strays) {
+    if (pages.get(id)?.status !== 200) continue; // reported as the page itself
+    observe(stray?.url ?? pages.get(id)!.url, "redirect:variant", !!stray, "this site", stray ? `redirects to ${otherSite(stray)}` : "");
   }
   if (unchecked.length) missing.add(examples(unchecked));
 

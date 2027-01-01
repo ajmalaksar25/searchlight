@@ -233,8 +233,8 @@ numbers at all; for those, `ga_report` with the preset `ai_assistants` counts th
 
 **`watch_site`** tells you only what is new since the last run: pages that stopped working, were blocked from Google or
 redirected to another site, and the ones that recovered. The first run saves a starting point. With a sign-in it also
-watches your weekly clicks from Google and asks Google about up to 500 pages per run. A site with fewer than 20 clicks a
-week is too small to judge by clicks, and it says so. It doesn't start by itself: run `searchlight watch example.com` from
+watches your weekly clicks from Google and asks Google about up to 500 pages per run. A site with fewer than 50 clicks in
+four weeks is too small to judge by clicks, and it says so. It doesn't start by itself: run `searchlight watch example.com` from
 cron or Windows Task Scheduler once a week, or let an AI app with scheduled tasks ask for it.
 
 **`fading_pages`** lists pages that lost many clicks over 90 days, compared with the same days last year when Google has

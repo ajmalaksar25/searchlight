@@ -694,7 +694,10 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   const waitingFor = !seededThisRun && state.pendingSeeds?.length ? seedUrl(state.pendingSeeds[0]) : null;
   await seedCrawl(siteUrl, state, inSite, budget, onError);
   state.stalled = budget?.aborted && state.pendingSeeds?.length && seedUrl(state.pendingSeeds[0]) === waitingFor ? (state.stalled ?? 0) + 1 : 0;
-  state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url]);
+  // Known pages whose turn comes last. A link or a sitemap must not move them ahead of pages nobody has read yet.
+  const waiting = new Set(later);
+  waiting.delete(state.frontier[0]?.url);
+  state.frontier = state.frontier.filter(({ url }) => inSite(url) && !cache[url] && !waiting.has(url));
   const queued = new Set(state.frontier.map((f) => f.url));
   let crawledThisRun = 0;
   const skipped = new Set<string>(); // by robots.txt
@@ -707,6 +710,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   const retries: Queued[] = [];
   while (!budget?.aborted && (state.frontier.length || retries.length || later.length) && crawledThisRun < maxPages && total < CRAWL_CAP) {
     if (!state.frontier.length && later.length) {
+      waiting.clear();
       for (const url of later.splice(0)) if (inSite(url) && !cache[url] && !queued.has(url)) {
         state.frontier.push({ url, depth: 0 });
         queued.add(url);
@@ -768,7 +772,7 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
       const discovered = rec.nofollow ? [] : rec.internalLinks;
       const next = rec.redirectChain.length > 0 && inSite(rec.finalUrl) ? [rec.finalUrl, ...discovered] : discovered;
       for (const link of next) {
-        if (cache[link] || queued.has(link)) continue;
+        if (cache[link] || queued.has(link) || waiting.has(link)) continue;
         // Left here, or thousands of blocked addresses would fill the queue and push out pages that can be read.
         if (isDisallowed(link, state.robots)) {
           skipped.add(link);

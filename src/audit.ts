@@ -232,7 +232,7 @@ export function analyzeHtml(
       const mains = [node.mainEntityOfPage].flat() as ({ "@id"?: string; url?: string } | string | undefined)[];
       const addresses = [node.url, node["@id"], ...mains.map((m) => typeof m === "string" ? m : m?.["@id"] ?? m?.url)];
       const elsewhere = addresses.some((u) => typeof u === "string" && normKey(u, opts.url) !== normKey(opts.url));
-      if (!elsewhere && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
+      if (!elsewhere && belongsToPage(el) && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
         published ??= modificationDay(node.datePublished);
         remember(node.dateModified, "dateModified");
       }
