@@ -21,22 +21,49 @@ export const PAGE_LIMIT = 2 * MB;
 /** The sitemap protocol allows no larger file. */
 const SITEMAP_LIMIT = 50 * MB;
 
+/** Decodes as a browser does: a mark at the start wins, then the encoding the server names, then the one the document names, then UTF-8. */
+function decoderFor(start: Uint8Array, type: string | null): TextDecoder {
+  const known = (name?: string) => {
+    try {
+      return name ? new TextDecoder(name) : undefined;
+    } catch {
+      return undefined; // not an encoding
+    }
+  };
+  const mark = start[0] === 0xff && start[1] === 0xfe ? "utf-16le" : start[0] === 0xfe && start[1] === 0xff ? "utf-16be" : start[0] === 0xef && start[1] === 0xbb && start[2] === 0xbf ? "utf-8" : undefined;
+  const sent = known(mark ?? /charset=["']?([\w-]+)/i.exec(type ?? "")?.[1]);
+  if (sent) return sent;
+  const inside = known(/<(?:meta[^>]+charset|\?xml[^>]+encoding)\s*=\s*["']?([\w-]+)/i.exec(new TextDecoder("latin1").decode(start))?.[1]);
+  return inside && !inside.encoding.startsWith("utf-16") ? inside : new TextDecoder(); // a tag that can be read here isn't in UTF-16
+}
+
 /** The start of a response as text, and whether there was more than `limit` bytes of it. */
 export async function readText(res: Response, limit: number): Promise<{ text: string; cut: boolean }> {
-  const decoder = new TextDecoder();
   const reader = res.body?.getReader();
+  let decoder: TextDecoder | undefined;
+  let held: Uint8Array = new Uint8Array(); // until there is enough to see the encoding
   let text = "";
   let left = limit;
+  const take = (bytes: Uint8Array, last: boolean) => {
+    if (!decoder) {
+      held = held.length ? Buffer.concat([held, bytes]) : bytes;
+      if (held.length < 2048 && !last) return;
+      decoder = decoderFor(held.subarray(0, 2048), res.headers.get("content-type"));
+      bytes = held;
+    }
+    text += decoder.decode(bytes, { stream: !last });
+  };
   for (let part = await reader?.read(); part && !part.done; part = await reader!.read()) {
     if (part.value.length > left) {
-      text += decoder.decode(part.value.subarray(0, left));
+      take(part.value.subarray(0, left), true);
       await reader!.cancel();
       return { text, cut: true };
     }
     left -= part.value.length;
-    text += decoder.decode(part.value, { stream: true });
+    take(part.value, false);
   }
-  return { text: text + decoder.decode(), cut: false };
+  take(new Uint8Array(), true);
+  return { text, cut: false };
 }
 
 /** GET a URL as text, throwing on a non-2xx status. Caller supplies the UA. */

@@ -163,6 +163,12 @@ export const OVER_LIMIT_FIX = "Move large blocks of inline data, styles and pict
 
 const MAX_NESTING = 2000; // Chrome itself stops at 512
 
+/** Chinese, Japanese and Thai don't put spaces between words. Two characters make about one. */
+function countWords(text: string): number {
+  const joined = /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/g;
+  return (text.replace(joined, " ").match(/\S+/g)?.length ?? 0) + Math.ceil((text.match(joined)?.length ?? 0) / 2);
+}
+
 /** Parse a page, or throw when its tags are nested so deep that reading it would take minutes or overflow the stack. */
 function parsePage(html: string): CheerioAPI {
   const { load } = require("cheerio") as typeof import("cheerio"); // loaded with the first page, not at start
@@ -301,7 +307,7 @@ export function analyzeHtml(
   });
 
   const imagesTotal = $("img").length;
-  const imagesMissingAlt = $("img").filter((_, el) => !($(el).attr("alt") || "").trim()).length;
+  const imagesMissingAlt = $("img:not([alt])").length; // alt="" says that a picture is decoration
 
   const imagesNoAlt = $("img:not([alt])")
     .map((_, el) => $(el).attr("src") || $(el).attr("data-src") || "")
@@ -322,6 +328,7 @@ export function analyzeHtml(
     try {
       const u = new URL(href, base);
       if (u.protocol !== "http:" && u.protocol !== "https:") return;
+      if (u.pathname.startsWith("/cdn-cgi/")) return; // Cloudflare's own, like the mail addresses it hides
       u.hash = "";
       allLinks.add(u.href);
     } catch {
@@ -340,7 +347,7 @@ export function analyzeHtml(
   let wordCount = 0;
   for (const open = $("body").toArray() as unknown as Node[]; open.length; ) {
     const { type, data, children } = open.pop()!;
-    if (type === "text") wordCount += data?.match(/\S+/g)?.length ?? 0;
+    if (type === "text") wordCount += countWords(data ?? "");
     for (const child of children ?? []) open.push(child);
   }
   const scriptOnly = hasScripts && wordCount < 20;
@@ -578,7 +585,7 @@ export async function auditPage(rawUrl: string, options: { text?: boolean } = {}
 
   // --- images alt ---
   if (sig.imagesMissingAlt > 0) {
-    add("info", "img:alt", `${sig.imagesMissingAlt} of ${sig.imagesTotal} images have no alt text`, "Alt text helps Google understand images and is needed for accessibility.", "Add descriptive alt text to meaningful images.");
+    add("info", "img:alt", `${sig.imagesMissingAlt} of ${sig.imagesTotal} images have no alt text`, "Alt text helps Google understand images and is needed for accessibility.", 'Add descriptive alt text to meaningful images, and alt="" to decoration.');
   }
 
   // --- internal links ---

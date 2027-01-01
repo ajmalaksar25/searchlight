@@ -154,3 +154,11 @@ test("words in elements without a space between them are counted one by one", ()
   const html = "<html><body><h1><span>Starts with</span><span>ready data</span></h1><p>Two words</p><p>and <b>three</b> more</p><script>not these words</script></body></html>";
   assert.equal(analyzeHtml(html, { url: "https://x.com/" }).wordCount, 9);
 });
+
+test("decoration, hidden mail addresses and languages without spaces", () => {
+  const html = '<html><body><img src="a.png" alt=""><img src="b.png"><a href="/cdn-cgi/l/email-protection#ab">[email protected]</a><a href="/shop">店</a><p>美味しいケーキの店です。</p></body></html>';
+  const sig = analyzeHtml(html, { url: "https://x.com/" });
+  assert.equal(sig.imagesMissingAlt, 1);
+  assert.deepEqual(sig.links, ["https://x.com/shop"]);
+  assert.ok(sig.wordCount >= 7, String(sig.wordCount));
+});
