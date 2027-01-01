@@ -64,9 +64,9 @@ export interface ReportData {
 }
 
 const DAY = 86_400_000;
-const shift = (day: string, n: number) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0, 10);
+export const shift = (day: string, n: number) => new Date(Date.parse(day) + n * DAY).toISOString().slice(0, 10);
 export const yearBefore = (day: string) => `${Number(day.slice(0, 4)) - 1}${day.slice(4)}`.replace("-02-29", "-02-28");
-const daysIn = (w: Window) => (Date.parse(w.endDate) - Date.parse(w.startDate)) / DAY + 1;
+export const daysIn = (w: Window) => (Date.parse(w.endDate) - Date.parse(w.startDate)) / DAY + 1;
 const lastOfMonth = (month: string) => {
   const [y, m] = month.split("-").map(Number);
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
@@ -94,6 +94,7 @@ export function reportWindows(opts: { days?: number; month?: string }, latest = 
 
 /** Under this many clicks the report draws how often the site was shown instead. */
 export const SMALL_CLICKS = 10;
+export const SMALL_IMPRESSIONS = 100;
 
 const num = (rows: AnalyticsRow[] | undefined, field: "clicks" | "impressions") => rows?.[0]?.[field] ?? 0;
 

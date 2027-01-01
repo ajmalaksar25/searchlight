@@ -14,6 +14,7 @@ Start: call auth_status. Without a Google sign-in, crawl_site, site_audit, audit
 Site check: crawl_site (call it again while it says pages are left), then site_audit, then diagnose_site if signed in.
 Fixes: if you can edit the site's code, offer to. Otherwise give the steps for the site's own platform (\`steps\` in the results) and the exact text to paste.
 Traffic questions: compare_periods, ai_visibility, ga_report, and google_updates before you explain any rise or fall.
+When asked if an edit helped, use change_result with the pages and date from work_log and say what else happened.
 Keeping watch: watch_site reports only what is new since its last run. fading_pages (after a crawl) shows which pages lose clicks and why to look at them.
 Several clients: account_overview with days: 7 shows which sites moved. client_profile and work_log are your memory between chats: read them before you ask, and save the client's name, goals, brand words and finished work there.
 Report for a client: client_report writes a file that can be sent or printed. Ask what work was done; never invent it.
