@@ -24,6 +24,7 @@ then ask whether to fix. `setup` / `fix` change real things and always confirm f
 
 ## 0. Prerequisites (check, don't assume)
 1. The `searchlight` MCP server must be connected. Call `auth_status` / `setup_status`.
+   - No such tools → only this skill is installed, not the server. Say so, and offer to add it: in Claude Code `claude mcp add searchlight -- npx -y @ajmalaksar/searchlight`, then start a new session. Other apps are in the README. Never replace the check with guesses. To show something now, `npx -y @ajmalaksar/searchlight audit example.com` works in a terminal without signing in.
    - Not signed in, and the command is `audit` → don't stop. Run the parts that need no sign-in first (`crawl_site`, `site_audit`, `audit_page`, `keyword_ideas`) and show the result. Then offer the sign-in for what Google knows.
    - No Google sign-in client yet (`needs_oauth_client`) → `auth_status` has the steps. Walk them through one at a time, then call `auth_login` with `clientFile` set to the JSON file they downloaded.
    - Not signed in (`needs_login`) → use the `auth_login` tool: the user picks their Google account and clicks Allow.
@@ -58,12 +59,15 @@ Summarize their answers as a short plan and get a yes before executing.
 - `google_updates <site>` → before you explain any rise or fall: did a Google update roll out in those days? Mention an announced one, and advise against big rewrites while it rolls out.
 - `ga_report` (preset `traffic`) / `query_search_analytics` (preset `top_pages`) / `find_opportunities` → is anyone arriving, and from where.
 
+- `fading_pages <site>` (after a crawl) → pages that lose clicks, the searches they lost, and sitemap dates that don't match the pages. Suggest a real update of the content, never only a new date.
 - When the site is hosted (WordPress, Shopify, Wix, ...), findings carry `steps`: the clicks in that platform. Give those, with the exact text to paste, instead of code.
 - `client_profile` / `work_log` → what is already known about this client. Log each finished fix with `work_log`, in words the client understands.
 
 Present findings as **plain-English, triaged** ("fix now: …, here's why, here's the fix"). Distinguish what to worry about vs what's normal (e.g. "Page with redirect" is usually fine). **If the command was `audit`, stop here:** give the triaged picture and ask whether to fix the things worth fixing (which continues into §3).
 
 ## 3. Plan → confirm → execute
+**For `fix`, check the baseline first:** `list_snapshots <site>`. If there is none, make one as in §2 before you change anything.
+
 Order the work by impact (fix blockers before discovery before polish). For each item, show the fix and confirm. Typical blockers, in order:
 1. **robots / verification errors** (e.g. a subdomain robots.txt returning 4xx) → fix the handler or guide DNS.
 2. **broken redirects** (`Redirect error`) → one clean hop to a 200.
@@ -98,6 +102,12 @@ Then verify against the deployed URL (below). With write mode on, offer `submit_
 
 ## 5. Verify and report
 Once the deploy is live, `crawl_site` once with `reset: true`, again without it until `done`, then `site_audit` with `compare: true` for fixed / new / still-open per rule. Pages under `notCheckedBefore` have a problem the earlier crawl could not have seen: never report them as caused by the work. When its `note` says the crawls read different pages, give the counts per rule, not the two grades. Re-run `diagnose_site` / `inspect_url` / `audit_page` to confirm each fix resolved — verify in-browser / against the deployed URL, don't just claim it. Then **capture an "after": `snapshot_baseline <site>` again, and run `progress_report <site>`** to diff against the baseline from §2 (it compares the first and the last; pass `from` and `to` when there are others in between) — that's the real, repeatable before→after (resolved / new / persisting issues, never those under `unconfirmed`, `pageChecks` with pages fixed, new and still affected per check (give those, not `before` minus `after`; `notRecrawled`, `notCheckedBefore` and `notComparable` prove nothing), score & traffic deltas), not a hand-built table. Report what changed, what's still **pending external systems** and why (Google re-crawl ~days; GA "active" flag ~48h; these delays are identical for manual or automated, so they don't count against setup time), and the next-best action.
+
+## Keep watch
+After a fix, offer `watch_site <site>`: it reports only what is new since its last run, so a quiet week says so in one line. The first run saves a starting point. It doesn't run by itself. Offer to schedule it weekly only where this app can run tasks on this computer; otherwise give `npx -y @ajmalaksar/searchlight watch <site>` for cron or Windows Task Scheduler. "Too few clicks to judge" is normal for a small site.
+
+## Feedback
+At the end of a finished check, once per site, you may mention that Searchlight sends nothing back and that the makers like to hear how it went: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml. Never fill it in or send it for the user. The page is public.
 
 ## Client report
 When someone owes a client or a boss a report: `client_report` with `preview: true` → read `askFirst`, ask those questions in one message, agree the summary and next steps, then call it again to write the file. Several sites: `account_overview` with `days: 7` shows which moved.

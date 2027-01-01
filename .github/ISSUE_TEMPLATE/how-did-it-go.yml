@@ -1,0 +1,35 @@
+name: How did it go?
+description: You checked a site with Searchlight. Tell us where you got stuck and what was useful.
+title: "How it went: "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Leave out site addresses, names and numbers you want to keep private.
+  - type: dropdown
+    id: finished
+    attributes:
+      label: Did you get to a result?
+      options:
+        - "Yes"
+        - Partly
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: stuck
+    attributes:
+      label: Where did you get stuck?
+  - type: textarea
+    id: used
+    attributes:
+      label: What did you do with the answer?
+  - type: input
+    id: who
+    attributes:
+      label: What is the site to you?
+      placeholder: My own shop, a client's site, a side project
+  - type: textarea
+    id: pay
+    attributes:
+      label: Is there something here you would have paid a person to do?

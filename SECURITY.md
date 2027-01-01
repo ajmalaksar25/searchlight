@@ -32,7 +32,7 @@ Everything is in `~/.searchlight`, or `~/.gsc-mcp` if you started with an early 
 | `token.json` | Your Google token. Treat it like a password. |
 | `client.json`, `keys.json` | Your own Google client and PageSpeed key, if you gave one |
 | `config.json` | Your sites and their short names |
-| `sites/<code>/` | Per site: which pages Google has, crawls, earlier snapshots, client details and the work log |
+| `sites/<code>/` | Per site: which pages Google has, crawls, what `watch` saw last time, earlier snapshots, client details and the work log |
 
 Client reports go to `Documents/Searchlight reports`, or wherever you ask.
 

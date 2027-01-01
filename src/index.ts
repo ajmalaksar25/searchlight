@@ -264,6 +264,7 @@ async function auditCmd(args: string[]): Promise<void> {
   if (!hasToken()) {
     console.error("\nTo add what Google knows (queries, indexing, AI answers), sign in once: run `searchlight setup`.");
   }
+  console.error("\nHow did it go? Searchlight sends nothing back, so tell us: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml");
 }
 
 /**
