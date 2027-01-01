@@ -9,6 +9,7 @@ import { LARGE_CHANGE, MIN_CLICKS, siteTrafficScope } from "./traffic.js";
 
 const DAYS = 90;
 const BIG_LOSS = 100;
+const QUIET_DAYS = 7;
 const ageInDays = (date: string) => Math.floor((Date.now() - Date.parse(date)) / 86_400_000);
 const daysBetween = (start: string, end: string) => Math.floor((Date.parse(end) - Date.parse(start)) / 86_400_000);
 
@@ -215,7 +216,9 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const args = { siteUrl, dimensionFilters };
   const history = await allSearchRows({ ...args, startDate: lastYear.startDate, endDate: current.endDate, dimensions: ["date"] }, signal);
   const first = history.map((r) => r.keys?.[0]).sort()[0];
-  if (!first || first > preceding.startDate) return { note: `Google has no data for the first day of the preceding period (${preceding.startDate}). Neither comparison is complete.` };
+  // Google leaves out days on which a small site was not shown, so a few missing days don't mean the site is newer.
+  const covers = (range: Window) => !!first && daysBetween(range.startDate, first) <= QUIET_DAYS;
+  if (!covers(preceding)) return { note: `Google's numbers for this site start ${first ? `on ${first}` : "later"}. Comparing two periods of ${DAYS} days needs numbers from ${preceding.startDate}.` };
 
   const notes = new Set<string>();
   const read = async (range: Window) => {
@@ -230,7 +233,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     }
     return { range, rows, clicks };
   };
-  const [now, prior, year] = await Promise.all([read(current), read(preceding), first <= lastYear.startDate ? read(lastYear).catch(() => null) : null]);
+  const [now, prior, year] = await Promise.all([read(current), read(preceding), covers(lastYear) ? read(lastYear).catch(() => null) : null]);
   if (notes.size) notes.add("Some pages may be missing.");
   const main = year?.rows.length ? year : prior;
   const clicked = new Map<string, number>();
@@ -251,7 +254,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const previous = group(prior.rows);
   const annual = group(year?.rows ?? []);
   const losses = [];
-  let small = 0, smallClicks = 0;
+  const small: { page: string; clicks: { before: number; now: number | null }; clicksLost: number }[] = [];
   for (const key of new Set([...annual.keys(), ...previous.keys()])) {
     const annualPage = annual.get(key);
     const precedingPage = previous.get(key);
@@ -265,8 +268,7 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     if (!row) notes.add("For missing rows, clicks lost means the clicks previously reported. Current clicks are unknown.");
     const fraction = clicksLost / was.clicks;
     if (was.clicks < MIN_CLICKS || (fraction < LARGE_CHANGE && clicksLost < BIG_LOSS) || clicksLost <= 2 * Math.sqrt(was.clicks + (row?.clicks ?? 0))) {
-      small++;
-      smallClicks += clicksLost;
+      small.push({ page: was.urls[0], clicks: { before: was.clicks, now: row?.clicks ?? null }, clicksLost });
       continue;
     }
     const page = was.urls[0];
@@ -289,8 +291,10 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     });
   }
   losses.sort((a, b) => b.clicksLost - a.clicksLost);
+  small.sort((a, b) => b.clicksLost - a.clicksLost);
+  const smallClicks = small.reduce((n, p) => n + p.clicksLost, 0);
   const mixed = main !== prior && losses.some((p) => p.previous === preceding);
-  const why = first > lastYear.startDate ? `Google has no data for the first day last year (${lastYear.startDate}).`
+  const why = !covers(lastYear) ? `Google's numbers for this site start on ${first}, so last year can't be compared.`
     : !year ? "Could not read last year's numbers." : "Google returned no pages last year.";
   const summary = {
     windows: { current, previous: main.range, ...(mixed && { preceding }),
@@ -299,7 +303,8 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
     siteClicks: { before: main.clicks, now: now.clicks }, ...(mixed && { precedingSiteClicks: prior.clicks }), hostsLeftOut,
     ...await updateCaveat(mixed ? preceding.startDate : current.startDate, current.endDate, main.range),
     criteria: `At least ${MIN_CLICKS} clicks before and a loss of at least ${LARGE_CHANGE * 100}% or ${BIG_LOSS} clicks. The loss must also exceed 2 times the square root of both click counts added together.`,
-    smallerLosses: `${small.toLocaleString("en")} smaller page${small === 1 ? "" : "s"} lost ${smallClicks.toLocaleString("en")} clicks${small === 1 ? "" : " together"}.`,
+    smallerLosses: `${small.length.toLocaleString("en")} smaller page${small.length === 1 ? "" : "s"} lost ${smallClicks.toLocaleString("en")} clicks${small.length === 1 ? "" : " together"}.`,
+    ...(small.length && { largestOfThese: small.slice(0, 3) }),
     unchecked, note: [...notes].join(" ") || undefined,
   };
   return { summary, losses, current, dimensionFilters };

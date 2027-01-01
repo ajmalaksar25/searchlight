@@ -280,12 +280,21 @@ test("partial history uses the full preceding period and no incomplete compariso
   const calls = read("2025-10-11");
   const { search } = await report();
   assert.equal(search.pages[0].clicksLost, 75);
-  assert.match(search.windows.comparison, /first day.*seasonal/i);
+  assert.match(search.windows.comparison, /start on 2025-10-11.*last year.*seasonal/i);
   assert.equal(calls.filter(({ body }) => body?.dimensions[0] === "date" && !body.dataState).length, 1);
-  read("2026-07-04");
+  read("2026-07-12");
   const missing = (await report()).search;
-  assert.match(missing.note, /complete/i);
+  assert.match(missing.note, /start on 2026-07-12.*from 2026-07-03/i);
   assert.equal(missing.pages, undefined);
+});
+
+test("a few quiet days at the start of a period do not stop the comparison", async () => {
+  await garden({ a: "guide" });
+  const read = (first) => traffic([row("a", 90)], [row("a", 15)], { first, year: [row("a", 500)] });
+  read("2026-07-06");
+  assert.equal((await report()).search.pages[0].clicksLost, 75);
+  read("2025-10-04");
+  assert.equal((await report()).search.pages[0].clicksLost, 485);
 });
 
 test("a new page uses the preceding period even if the rest of the site has last year", async () => {
@@ -419,6 +428,8 @@ test("report large absolute losses and all smaller losses together", async () =>
   const { search } = await report();
   assert.equal(search.pages[0].clicksLost, 3000);
   assert.match(search.smallerLosses, /500 smaller pages lost 14,500 clicks together/);
+  assert.equal(search.largestOfThese.length, 3);
+  assert.deepEqual(search.largestOfThese[0], { page: root + "guide0", clicks: { before: 29, now: 0 }, clicksLost: 29 });
   assert.match(search.criteria, /30.*33%.*100.*2/);
 });
 
