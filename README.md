@@ -238,7 +238,7 @@ four weeks is too small to judge by clicks, and it says so. It doesn't start by 
 cron or Windows Task Scheduler once a week, or let an AI app with scheduled tasks ask for it.
 
 **`fading_pages`** lists pages that lost many clicks over 90 days, compared with the same days last year when Google has
-them, with the searches that fell and the last edit date the page states. It also finds sitemap dates that don't match
+them, with the searches that fell and the last edit date the page states. It also lists sitemap dates to check because they don't match
 the pages. It never suggests changing only a date.
 
 **`google_updates`** lists Google's core and spam updates with your traffic before and after each one.

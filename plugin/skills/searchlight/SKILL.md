@@ -59,7 +59,7 @@ Summarize their answers as a short plan and get a yes before executing.
 - `google_updates <site>` → before you explain any rise or fall: did a Google update roll out in those days? Mention an announced one, and advise against big rewrites while it rolls out.
 - `ga_report` (preset `traffic`) / `query_search_analytics` (preset `top_pages`) / `find_opportunities` → is anyone arriving, and from where.
 
-- `fading_pages <site>` (after a crawl) → pages that lose clicks, the searches they lost, and sitemap dates that don't match the pages. Suggest a real update of the content, never only a new date.
+- `fading_pages <site>` (after a crawl) → pages that lose clicks, the searches they lost, and sitemap dates to check. A newer sitemap date is right if links or structured data changed that day, so look at the edit history before calling it wrong. Suggest a real update of the content, never only a new date.
 - When the site is hosted (WordPress, Shopify, Wix, ...), findings carry `steps`: the clicks in that platform. Give those, with the exact text to paste, instead of code.
 - `client_profile` / `work_log` → what is already known about this client. Log each finished fix with `work_log`, in words the client understands.
 

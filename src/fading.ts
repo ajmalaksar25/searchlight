@@ -81,7 +81,7 @@ function checkSitemaps(crawl: Crawl, previous: Crawl | null) {
       checked: maps.length, datedEntries, findings: findings.slice(0, 20), totalFindings: findings.length,
       ...(!datedEntries && crawl.sitemapDates && { note: "The crawl found no usable sitemap dates for this site." }),
       ...(findings.length && {
-        advice: "Check the edit history. A batch of real edits can share a date. Google uses lastmod when it can verify it is consistently accurate. Use the last significant change to content, links or structured data. Omit the date if you cannot tell.",
+        advice: "These dates are to check, not proven wrong. They are right if the content, links or structured data changed on that day: many pages keep their own date for the text alone. Check the edit history. A batch of real edits can share a date. Google uses lastmod when it can verify it is consistently accurate. Use the last significant change to content, links or structured data. Omit the date if you cannot tell.",
         source: "https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap",
       }),
     },
