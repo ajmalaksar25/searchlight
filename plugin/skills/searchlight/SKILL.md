@@ -54,7 +54,7 @@ Summarize their answers as a short plan and get a yes before executing.
 - For key pages: `audit_page <url>` → title/meta/canonical/H1/OG/schema/alt/content-depth + **GA tag presence**.
 - If a GA4 property exists but the tag is missing: `ga_measurement_id <site>` → **fetch the `G-XXXX` ID automatically** (don't ask the user to paste it). Only ask for it if no property matches the site and none is being created.
 - `page_speed <url>` → Core Web Vitals, and which element the page made people wait for.
-- `keyword_ideas <site>` (after a crawl) with topics in the customer's words and the countries they live in → real searches that no page targets yet. It gives no volumes, so never invent any; suggest only pages for things the site really offers.
+- `keyword_ideas <site>` (after a crawl) with topics in the customer's words and the countries they live in → searches Google suggests that no page targets yet. It gives no volumes, so never invent any; suggest only pages for things the site really offers.
 - `ai_visibility <site>` → how often Google's AI Overviews and AI Mode show the site, and which pages. `ga_report` (preset `ai_assistants`) → visits from ChatGPT, Perplexity, Claude and others. Under about 100 impressions, report the numbers but draw no conclusion.
 - `google_updates <site>` → before you explain any rise or fall: did a Google update roll out in those days? Mention an announced one, and advise against big rewrites while it rolls out.
 - `ga_report` (preset `traffic`) / `query_search_analytics` (preset `top_pages`) / `find_opportunities` → is anyone arriving, and from where.
@@ -73,7 +73,7 @@ Order the work by impact (fix blockers before discovery before polish). For each
 2. **broken redirects** (`Redirect error`) → one clean hop to a 200.
 3. **sitemap unreachable** (307/404) → make `/sitemap.xml` return 200 with canonical URLs; then `submit_sitemap` (write mode).
 4. **discovery** (`URL is unknown to Google`) → ensure pages are in the reachable sitemap + internally linked.
-5. **on-page** → titles, meta, canonical, OG image, schema, content depth (write copy from what each page really says). Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
+5. **on-page** → titles, meta, canonical, OG image, schema, content depth. Before you judge or rewrite a page, read it: `audit_page` with `text: true` returns its words, links and buttons. Write from what it really says, and ask the owner for facts only they know (prices, times, experience) instead of inventing them. Work through `site_audit` rule by rule, page by page; for a broken or redirecting link, edit the pages in `linkedFrom`.
 6. **analytics gap** → see §4.
 
 ### Provisioning (setup mode only — confirm each; these are real, account-level)

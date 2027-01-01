@@ -4,7 +4,7 @@ import { FETCH_TIMEOUT_MS } from "./util/web.js";
 /**
  * What people type into Google around a topic, and whether a page of the site already answers it. The phrases come
  * from Google's autocomplete. That endpoint is public but undocumented, so it can change or refuse requests, and it
- * gives no search volumes: a phrase in the list is really searched, but not how often.
+ * gives no search volumes: a phrase in the list is one Google suggests, which says nothing about how often it is searched.
  */
 const SUGGEST_URL = "https://suggestqueries.google.com/complete/search";
 const CONCURRENCY = 4;

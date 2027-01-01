@@ -46,6 +46,8 @@ export interface AuditResult {
   openGraph: Record<string, string | null>;
   twitter: Record<string, string | null>;
   findings: Finding[];
+  /** Only when asked for. */
+  text?: PageText;
 }
 
 function detectAnalytics(html: string): { ga4: string | null; gtm: string | null; universal: string | null } {
@@ -416,7 +418,7 @@ export function fixFor(id: string, framework: string | null): string | undefined
   }
 }
 
-export async function auditPage(rawUrl: string): Promise<AuditResult> {
+export async function auditPage(rawUrl: string, options: { text?: boolean } = {}): Promise<AuditResult> {
   const findings: Finding[] = [];
   const add = (
     severity: Severity,
@@ -625,6 +627,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     openGraph: sig.openGraph,
     twitter: sig.twitter,
     findings,
+    ...(options.text && { text: readPage(html, finalUrl) }),
   };
 }
 
@@ -643,7 +646,82 @@ function belongsToPage(el: unknown): boolean {
   return true;
 }
 
-type Node = { data?: string; children?: Node[] };
+type Node = { type?: string; name?: string; data?: string; attribs?: Record<string, string>; children?: Node[] };
+
+export interface PageText {
+  /** The page in reading order: # headings, - list items, [links](address, or the path on the same site), [button: words], (field: words), (picture: words). */
+  words: string;
+  /** False when the page goes on after the last word here. */
+  complete: boolean;
+}
+
+const TEXT_LIMIT = 20_000; // characters, about 3,000 words
+const BLOCKS = /^(address|article|aside|blockquote|body|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|header|hr|legend|main|nav|ol|p|pre|section|summary|table|tbody|thead|tr|ul)$/;
+
+/** What a visitor reads on the page, without its menus and footer, so that someone can judge and rewrite it. */
+export function readPage(html: string, url: string, limit = TEXT_LIMIT): PageText {
+  const $ = parsePage(html);
+  const named = $("base[href]").attr("href") ?? "";
+  const base = URL.canParse(named, url) ? new URL(named, url).href : url;
+  const main = $("main, [role=main]").first();
+  const root = main.text().trim() ? main : $("body");
+  if (root.is("body")) root.find("nav, footer, [role=navigation], [role=contentinfo]").remove();
+  root.find("script, style, noscript, template, iframe, [hidden], [aria-hidden=true]").remove();
+  root.find("svg").each((_, el) => void $(el).replaceWith($("<span>").text($(el).attr("aria-label") ?? $(el).children("title").text())));
+
+  const lines: string[] = [];
+  let line = "", mark = "", size = 0;
+  const end = () => {
+    const words = line.replace(/\s+/g, " ").trim();
+    if (words) {
+      lines.push(mark + words);
+      size += mark.length + words.length + 1;
+      mark = "";
+    }
+    line = "";
+  };
+  const start = (kind: string) => {
+    end();
+    mark = kind;
+  };
+  // Two words in elements side by side, like a name and a price, look apart on the page. Single letters are an effect.
+  const apart = (one?: Node, two?: Node) => !!one?.name && !!two?.name && [one, two].every((el) => edgeText(el, false, 9).trim().length > 1);
+  const textOf = (node: Node): string =>
+    node.type === "text" ? node.data ?? "" : (node.children ?? []).map((child, i, all) => (apart(all[i - 1], child) ? " " : "") + (child.name === "br" || BLOCKS.test(child.name ?? "") ? ` ${textOf(child)} ` : textOf(child))).join("");
+  const where = (href: string) => {
+    if (!URL.canParse(href, base)) return href;
+    const to = new URL(href, base);
+    return to.origin === new URL(url).origin ? to.pathname + to.search + to.hash : to.href;
+  };
+  const read = (node: Node): void => {
+    if (size > limit) return;
+    if (node.type === "text") line += node.data;
+    const { name, attribs: a = {}, children = [] } = node;
+    if (!name) return;
+    const inside = () => children.forEach((child, i) => {
+      if (apart(children[i - 1], child)) line += " ";
+      read(child);
+    });
+    const label = () => textOf(node).replace(/\s+/g, " ").trim().slice(0, 300) || a["aria-label"] || "";
+    if (/^h[1-6]$/.test(name)) start("#".repeat(Number(name[1])) + " ");
+    else if (name === "li") start("- ");
+    else if (name === "br" && mark) line += " ";
+    else if (name === "br" || BLOCKS.test(name)) end();
+    if (name === "a" && a.href) {
+      const words = label() || $(node as never).find("img[alt]").attr("alt");
+      if (words) line += ` [${words}](${where(a.href)}) `;
+    } else if (name === "button" || (name === "input" && /^(submit|button)$/i.test(a.type ?? ""))) line += ` [button: ${label() || a.value || "no words"}] `;
+    else if (/^(input|select|textarea)$/.test(name)) line += /^(hidden|checkbox|radio)$/i.test(a.type ?? "") ? "" : ` (field: ${a["aria-label"] || a.placeholder || a.name || a.type || name}) `;
+    else if (name === "img") line += a.alt?.trim() ? ` (picture: ${a.alt.trim()}) ` : "";
+    else inside();
+    if (name === "td" || name === "th") line += " | ";
+    if (/^(h[1-6]|li)$/.test(name) || BLOCKS.test(name)) start("");
+  };
+  root.toArray().forEach((node) => read(node as unknown as Node));
+  end();
+  const all = lines.join("\n");
+  return { words: all.slice(0, limit), complete: all.length <= limit };
+}
 
 /** The first (or last) characters of an element. Unclosed tags can hold the whole page, so never read all of it. */
 function edgeText(el: unknown, fromEnd = false, max = 130): string {

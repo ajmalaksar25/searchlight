@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyzeHtml, auditPage, fixFor } from "../dist/audit.js";
+import { analyzeHtml, auditPage, fixFor, readPage } from "../dist/audit.js";
 
 test("analyzeHtml flags invalid JSON-LD, missing required props, and collects hreflang", () => {
   const html = `<html><head>
@@ -83,4 +83,22 @@ test("a page whose text is added by scripts is named, without judging what was n
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test("readPage gives the words a visitor reads, in order, with where they can go", () => {
+  const html = `<body><header><nav><a href="/">Home</a></nav></header>
+    <h1><span>Wedding cakes</span><span>made to order</span></h1>
+    <p>From <b>£200</b>.<br>Ask <i>u</i><i>s</i>!</p><p hidden>Secret</p><script>var x = 1</script>
+    <ul><li>Vanilla</li><li>Lemon <svg aria-label="new"></svg></li></ul>
+    <a href="/book"><div>Book</div>a tasting</a> <a href="https://other.example/x">Reviews</a> <a href="#top"><img alt="Cake on a stand"></a>
+    <form><input type="hidden" name="t"><input type="email" placeholder="Your email"><input type="checkbox" name="ok"><button>Send</button></form>
+    <footer>© Us</footer></body>`;
+  assert.deepEqual(readPage(html, "https://x.com/cakes"), { complete: true, words: [
+    "# Wedding cakes made to order", "From £200.", "Ask us!", "- Vanilla", "- Lemon new",
+    "[Book a tasting](/book) [Reviews](https://other.example/x) [Cake on a stand](/cakes#top)", "(field: Your email) [button: Send]",
+  ].join("\n") });
+  assert.equal(readPage("<body><nav>Menu</nav><main><p>Only this</p></main><p>Not this</p></body>", "https://x.com/").words, "Only this");
+  assert.equal(readPage('<base href="/shop/"><main><a href="cakes">Cakes</a></main>', "https://x.com/").words, "[Cakes](/shop/cakes)");
+  const long = readPage("<p>" + "word ".repeat(9000) + "</p><p>end</p>", "https://x.com/");
+  assert.deepEqual([long.complete, long.words.length], [false, 20_000]);
 });
