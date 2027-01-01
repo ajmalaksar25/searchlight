@@ -255,6 +255,18 @@ test("on-page rules come from the crawled pages and skip pages that are not inde
   assert.equal(requests, crawled, "auditing makes no requests");
 });
 
+test("a site that arrives without its text gets no grade and no missing headings", async () => {
+  const shell = '<title>App</title><div id="root"></div><script src="/a.js"></script>';
+  const links = '<h1>h</h1><p>' + "word ".repeat(30) + '</p><a href="/a">a</a><a href="/b">b</a>';
+  const url = await site({ "/": links, "/a": shell, "/b": shell });
+  await crawlSite(url);
+  const { audit } = siteAuditReport(url);
+  assert.equal(audit.grade, null);
+  assert.match(audit.headline, /most pages came without their text/);
+  assert.equal(siteAuditRule(url, "content:script-only").total, 2);
+  assert.ok(!audit.findings.some((f) => f.id === "h1:missing"));
+});
+
 test("a canonical that only names another host does not hide a page's problems", async () => {
   const url = await site({ "/": '<link rel="canonical" href="https://elsewhere.test/">' });
   await crawlSite(url);

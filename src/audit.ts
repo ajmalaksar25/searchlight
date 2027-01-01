@@ -21,8 +21,8 @@ export interface AuditResult {
   finalUrl: string;
   status: number;
   fetchedAt: string;
-  score: number;
-  grade: string;
+  score: number | null; // null when the text could not be read
+  grade: string | null;
   summary: {
     title: string | null;
     titleLength: number;
@@ -136,9 +136,12 @@ export interface PageSignals {
   internalLinks: string[]; // subset of links that are same-HOST as this page (auditor's notion of internal)
   externalLinkCount: number;
   wordCount: number;
+  scriptOnly: boolean; // scripts, but hardly any text
 }
 
 export const UNREADABLE_WHY = "The page loads, but its tags are nested so deep that we can't take it apart, so nothing else on it was checked. Browsers stop at 512 levels.";
+export const SCRIPT_ONLY_WHY = "The HTML we received has scripts but almost no text, so its headings, text and links were not checked. Google runs JavaScript, sometimes later. Not every other crawler does. Some website builders send Google a complete page and everyone else this one.";
+export const SCRIPT_ONLY_FIX = "See what Google gets: in Search Console, paste the address into URL Inspection, click Test live URL, then View tested page. If your text is missing there, send it in the HTML with server-side rendering or prerendering, or ask your website builder how to turn that on.";
 export const UNREADABLE_FIX = "Look for a template that opens the same tag again and again without closing it.";
 export const OVER_LIMIT_WHY = "Google reads only the first 2 MB of a page's HTML. Text, links and structured data after that point do not count.";
 export const OVER_LIMIT_FIX = "Move large blocks of inline data, styles and pictures out of the HTML into files of their own, or split the page.";
@@ -278,8 +281,10 @@ export function analyzeHtml(
   });
   const externalLinkCount = allLinks.size - internal.length;
 
-  $("script, style, noscript").remove();
+  const hasScripts = $("script").not('[type="application/ld+json" i]').length > 0;
+  $("script, style, noscript, template").remove();
   const wordCount = ($("body").text().trim().match(/\S+/g) || []).length;
+  const scriptOnly = hasScripts && wordCount < 20;
 
   return {
     title,
@@ -313,6 +318,7 @@ export function analyzeHtml(
     internalLinks: internal,
     externalLinkCount,
     wordCount,
+    scriptOnly,
   };
 }
 
@@ -423,6 +429,10 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     add("warning", "html:too-large", "The page's HTML is larger than 2 MB", OVER_LIMIT_WHY, OVER_LIMIT_FIX);
   }
 
+  if (sig.scriptOnly) {
+    add("warning", "content:script-only", "We received this page without its text", SCRIPT_ONLY_WHY, SCRIPT_ONLY_FIX);
+  }
+
   // --- title ---
   if (!sig.title) {
     add("warning", "title:missing", "No <title> tag", "The title is the clickable headline in Google results — without it Google invents one.", "Add a unique, descriptive <title> (≈50–60 characters).");
@@ -455,7 +465,7 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   }
 
   // --- headings ---
-  if (sig.h1Count === 0) {
+  if (sig.h1Count === 0 && !sig.scriptOnly) {
     add("warning", "h1:missing", "No H1 heading", "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1>.");
   } else if (sig.h1Count > 1) {
     add("info", "h1:multiple", `${sig.h1Count} H1 headings`, "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 and use H2 or H3 for the rest.");
@@ -496,12 +506,12 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
   }
 
   // --- internal links ---
-  if (sig.internalLinks.length < 3) {
+  if (sig.internalLinks.length < 3 && !sig.scriptOnly) {
     add("info", "links:internal", `Only ${sig.internalLinks.length} internal links`, "Internal links help Google discover and rank your other pages — too few leaves pages orphaned.", "Link to related pages from this one.");
   }
 
   // --- content depth ---
-  if (sig.wordCount < 300) {
+  if (sig.wordCount < 300 && !sig.scriptOnly) {
     add("info", "content:thin", `Little text in the HTML (~${sig.wordCount} words)`, "Google has no ideal page length, but a page that says little of its own is often left out of the index. If the page shows more text than this, it is added by scripts, and other crawlers may not see it.", "Check that the page answers what a visitor came for with something only you can say. Don't add words for length alone.");
   }
 
@@ -535,8 +545,8 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     finalUrl,
     status,
     fetchedAt: new Date().toISOString(),
-    score,
-    grade,
+    score: sig.scriptOnly ? null : score,
+    grade: sig.scriptOnly ? null : grade,
     summary: {
       title: sig.title,
       titleLength: sig.titleLength,

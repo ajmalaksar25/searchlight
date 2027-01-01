@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analyzeHtml, fixFor } from "../dist/audit.js";
+import { analyzeHtml, auditPage, fixFor } from "../dist/audit.js";
 
 test("analyzeHtml flags invalid JSON-LD, missing required props, and collects hreflang", () => {
   const html = `<html><head>
@@ -52,4 +52,28 @@ test("a rule for another crawler is not read as one for Google", async () => {
   assert.equal(rulesForGoogle("max-snippet: 0, noindex"), "max-snippet: 0, noindex");
   assert.equal(rulesForGoogle("unavailable_after: 25 Jun 2027 15:00:00 PST"), "unavailable_after: 25 Jun 2027 15:00:00 PST");
   assert.equal(rulesForGoogle(null), null);
+});
+
+test("a page whose text is added by scripts is named, without judging what was not received", async () => {
+  const shell = '<title>Pottery classes for beginners</title><meta name="description" content="d"><div id="root"></div><script type="module" src="/a.js"></script>';
+  const text = "<p>" + "clay ".repeat(20) + "</p>";
+  const scriptOnly = (html) => analyzeHtml(html, { url: "https://x.com/" }).scriptOnly;
+  assert.equal(scriptOnly(shell), true);
+  assert.equal(scriptOnly(shell + "<noscript>" + text + "</noscript>"), true);
+  assert.equal(scriptOnly(shell + text), false);
+  assert.equal(scriptOnly("<p>Short page</p>"), false, "no scripts, so this is all there is");
+  assert.equal(scriptOnly('<p>Short page</p><script type="application/ld+json">{}</script>'), false);
+
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(shell, { headers: { "content-type": "text/html" } });
+  try {
+    const r = await auditPage("https://x.com/");
+    assert.deepEqual([r.score, r.grade], [null, null]);
+    const ids = r.findings.map((f) => f.id);
+    assert.equal(ids[0], "content:script-only");
+    for (const id of ["h1:missing", "links:internal", "content:thin"]) assert.ok(!ids.includes(id), id);
+    assert.ok(ids.includes("canonical:missing"), "what is in the head is still checked");
+  } finally {
+    globalThis.fetch = real;
+  }
 });

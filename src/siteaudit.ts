@@ -1,7 +1,7 @@
 import type { Finding, Severity } from "./diagnose.js";
 import { HEAVY_IMAGE_KB, latestCrawl, loadPreviousCrawl, type Crawl, type CrawlCache, type CrawlRecord } from "./crawl.js";
 import { compareCrawls, isHtml, landing, pageDifference, settled } from "./crawlcompare.js";
-import { hidesFromAi, OVER_LIMIT_FIX, OVER_LIMIT_WHY, UNREADABLE_FIX, UNREADABLE_WHY } from "./audit.js";
+import { hidesFromAi, OVER_LIMIT_FIX, OVER_LIMIT_WHY, SCRIPT_ONLY_FIX, SCRIPT_ONLY_WHY, UNREADABLE_FIX, UNREADABLE_WHY } from "./audit.js";
 import { boundaryFor, normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
 
@@ -455,7 +455,10 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   add("warning", "meta:missing", noMeta, n(noMeta, "has no meta description", "have no meta description"), "This is the summary text under your title in Google — without it Google picks a random snippet.", "Add a unique 1–2 sentence meta description (≈150–160 characters) to each page.", judged);
   const { pages: dupMeta, partners: metaPartners } = sharing((r) => r.metaDescription);
   add("info", "meta:duplicate", dupMeta, `${dupMeta.length} pages share a meta description with another page`, "A repeated description tells searchers nothing about which page they are looking at, and Google tends to replace it.", "Write a separate description for each page.", judged, { partners: metaPartners, detail: (r) => ({ metaDescription: r.metaDescription }) });
-  const noH1 = onPage.filter((r) => r.h1Count === 0);
+  const scriptOnly = onPage.filter((r) => r.scriptOnly);
+  add("warning", "content:script-only", scriptOnly, `We received ${n(scriptOnly, "without its text", "without their text")}`, SCRIPT_ONLY_WHY, SCRIPT_ONLY_FIX, judged);
+
+  const noH1 = onPage.filter((r) => r.h1Count === 0 && !r.scriptOnly);
   add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.", judged);
   const manyH1 = onPage.filter((r) => (r.h1Count ?? 0) > 1);
   add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 per page and use H2 or H3 for the rest.", judged, { detail: (r) => ({ h1Count: r.h1Count }) });
@@ -499,7 +502,8 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
 
   const critical = findings.filter((f) => f.severity === "critical");
   // Require ten HTML pages for a sample so a few redirects can't earn an A. A finished site can be smaller.
-  const canGrade = html200.length >= (status.done ? 1 : 10);
+  const mostlyUnread = html200.filter((r) => r.scriptOnly).length > html200.length / 2;
+  const canGrade = !mostlyUnread && html200.length >= (status.done ? 1 : 10);
   const read = `Read ${html200.length} HTML page${html200.length === 1 ? "" : "s"} out of ${metrics.knownUrls} known URLs.`;
   const scope = status.done ? "" : " This is a sample. The crawl is unfinished.";
   const result = critical.length
@@ -507,7 +511,7 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
     : findings.length ? `${findings.length} thing${findings.length > 1 ? "s" : ""} worth improving.`
     : canGrade ? "No issues found on the pages read." : "";
   const headline = metrics.knownUrls === 0 ? NO_CRAWL
-    : [read + scope, result, canGrade ? "" : "Too few pages to grade."].filter(Boolean).join(" ");
+    : [read + scope, result, canGrade ? "" : mostlyUnread ? "No grade, because most pages came without their text." : "Too few pages to grade."].filter(Boolean).join(" ");
 
   const audit: SiteAudit = {
     siteUrl,
