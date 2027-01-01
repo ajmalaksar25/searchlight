@@ -45,7 +45,8 @@ function checkSitemaps(crawl: Crawl, previous: Crawl | null) {
       if (shared && !recentBatch && modified?.date !== date) {
         reasons.push("At least 90% of dated pages have the same date");
       }
-      if (old && old.readOn < readOn && date === readOn && old.lastmod[page] === old.readOn &&
+      const justNow = (day: string | undefined, on: string) => !!day && Math.abs(daysBetween(day, on)) <= 1;
+      if (old && old.readOn < readOn && date !== old.lastmod[page] && justNow(date, readOn) && justNow(old.lastmod[page], old.readOn) &&
           modified && modified.date === edit(previous?.records[page])?.date && modified.date < old.readOn) {
         reasons.push("Matched the day of the crawl twice");
       }
@@ -84,23 +85,17 @@ function checkSitemaps(crawl: Crawl, previous: Crawl | null) {
 
 const spelling = (url: string) => place(normKey(url));
 
-/** Count the same destination once, including its old addresses. Weight positions by impressions. */
-function pageGroups(crawl: Crawl, clicked: Map<string, number>) {
+/** A page and every address that leads to it count as one. Weight positions by impressions. */
+function pageGroups(crawl: Crawl) {
   const aliases = new Map<string, CrawlRecord>();
   for (const r of Object.values(crawl.records)) {
     const key = spelling(r.url);
     if (!aliases.has(key) || r.status === 200) aliases.set(key, r);
   }
   const record = (url: string) => crawl.records[url] ?? aliases.get(spelling(url));
-  const established = new Set<string>();
-  for (const [url, clicks] of clicked) if (clicks >= MIN_CLICKS) established.add(spelling(url));
   const keyFor = (url: string) => {
     const r = record(url);
-    const key = spelling(url);
-    if (!r?.redirectChain?.length || r.redirectLoop) return key;
-    const end = spelling(r.finalUrl);
-    // A redirect to an established page cannot take credit for that page's own traffic.
-    return end !== key && established.has(end) ? r.url : end;
+    return spelling(r?.redirectChain?.length && !r.redirectLoop ? r.finalUrl : url);
   };
   const group = (rows: AnalyticsRow[]) => {
     const pages = new Map<string, Page>();
@@ -108,10 +103,12 @@ function pageGroups(crawl: Crawl, clicked: Map<string, number>) {
       const url = keys?.[0];
       if (!url || clicks == null) continue;
       const id = keyFor(url);
-      const p = pages.get(id) ?? { urls: [], clicks: 0, impressions: 0, position: 0 };
+      const p = pages.get(id) ?? { urls: [], most: 0, clicks: 0, impressions: 0, position: 0 };
       const n = impressions ?? 0;
       p.urls.push(url);
       p.clicks += clicks;
+      p.most = Math.max(p.most, clicks);
+      if (p.most === clicks) p.urls.unshift(p.urls.pop()!); // the busiest address names the page
       if (n) p.position = position && p.position != null ? (p.position * p.impressions + position * n) / (p.impressions + n) : null;
       p.impressions += n;
       pages.set(id, p);
@@ -123,6 +120,7 @@ function pageGroups(crawl: Crawl, clicked: Map<string, number>) {
 
 interface Page {
   urls: string[];
+  most: number;
   clicks: number;
   impressions: number;
   position: number | null;
@@ -131,11 +129,14 @@ interface Page {
 function diagnosis(r: CrawlRecord | undefined, records: Crawl["records"], blocked: boolean, before: Page, now?: Page) {
   const check = "Check the live address in Search Console and run crawl_site again before editing.";
   if (r?.redirectLoop) return { signal: "The address redirects in a loop.", advice: "Make the redirect go directly to a working page." };
-  const moved = r?.redirectChain?.length;
+  const moved = !!r?.redirectChain?.length && spelling(r.finalUrl) !== spelling(r.url);
   const prefix = moved ? `This address redirects to ${r.finalUrl}. ` : "";
-  const end = moved ? records[r.finalUrl] : r;
+  const end = r?.redirectChain?.length ? records[r.finalUrl] ?? (moved ? undefined : r) : r;
   const status = end?.status ?? r?.finalStatus;
-  if (!status || end?.error || (moved && !end && status === 200)) {
+  if (moved && !end && status === 200) return {
+    signal: prefix + "That is outside the site we checked.", advice: "Open it and check that it answers the same question. Searchlight reads one site at a time.",
+  };
+  if (!status || end?.error) {
     const why = blocked ? "robots.txt blocks this check." : !status && r?.error ? "The connection failed." : "Run crawl_site to check it.";
     return { signal: prefix + "Page not checked. " + why, advice: check };
   }
@@ -164,7 +165,7 @@ function explain(before: Page, now: Page) {
     const lost = now.position - before.position;
     const shown = now.impressions / before.impressions;
     const rateChange = (now.clicks / before.clicks) / shown;
-    if (shown >= 5) return unclear;
+    if (shown >= 2) return unclear; // shown for more searches, so the average position says little
     if (lost >= (before.position <= 3 ? 0.5 : 2)) return rateChange >= 0.95 ? unclear : {
       signal: "Average position fell",
       advice: "Compare the results ahead of you for the searches that fell. Correct outdated facts and answer missing questions. If another page on your own site already does that well, merge the useful parts and redirect to it.",
@@ -209,6 +210,31 @@ async function fallingQueries(siteUrl: string, urls: string[], filters: Filters,
   return [...fallen.sort((a, b) => b.clicksLost - a.clicksLost).slice(0, 3), ...missing.slice(0, 3)];
 }
 
+interface Small {
+  page: string;
+  clicks: { before: number; now: number | null };
+  clicksLost: number;
+}
+
+const FORMER_LIMIT = 50;
+const looked = new Map<string, { at: number; records: Crawl["records"]; blocked: Set<string> }>();
+
+/** Look up old addresses once per half hour, so the next page of results shows the same list. */
+async function former(siteUrl: string, crawl: Crawl, urls: string[], signal: AbortSignal) {
+  const ask = urls.slice(0, FORMER_LIMIT);
+  const key = [siteUrl, crawl.crawledAt, ...ask].join("\n");
+  let known = looked.get(key);
+  if (!known || Date.now() - known.at > 1_800_000) {
+    const records = { ...crawl.records };
+    const blocked = await checkFormerPages(siteUrl, records, ask, AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    known = { at: Date.now(), records, blocked };
+    looked.clear(); // one list at a time is enough for paging
+    looked.set(key, known);
+  }
+  for (const [url, r] of Object.entries(known.records)) crawl.records[url] ??= r;
+  return known.blocked;
+}
+
 async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]>, signal: AbortSignal) {
   const { window: current, previous: preceding } = reportWindows({ days: DAYS }, await latestFinalDay(siteUrl));
   const lastYear = reportWindows({ days: DAYS }, yearBefore(current.endDate)).window;
@@ -236,51 +262,54 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const [now, prior, year] = await Promise.all([read(current), read(preceding), covers(lastYear) ? read(lastYear).catch(() => null) : null]);
   if (notes.size) notes.add("Some pages may be missing.");
   const main = year?.rows.length ? year : prior;
-  const clicked = new Map<string, number>();
-  for (const { keys, clicks } of [...(year?.rows ?? []), ...prior.rows]) {
-    const url = keys?.[0];
-    if (url && clicks) clicked.set(url, Math.max(clicks, clicked.get(url) ?? 0));
-  }
-  const absent = [...clicked.keys()].filter((url) => !crawl.records[url]).sort((a, b) => clicked.get(b)! - clicked.get(a)!);
-  const budget = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-  const blocked = crawl.crawledAt && absent.length ? await checkFormerPages(siteUrl, crawl.records, absent, budget) : new Set<string>();
-  const unchecked = [...clicked.keys()].filter((url) => {
-    const r = crawl.records[url];
-    return !r?.status || r.error || [401, 403, 429].includes(r.status);
-  }).length;
-
-  const { group, record } = pageGroups(crawl, clicked);
-  const currentPages = group(now.rows);
-  const previous = group(prior.rows);
-  const annual = group(year?.rows ?? []);
-  const losses = [];
-  const small: { page: string; clicks: { before: number; now: number | null }; clicksLost: number }[] = [];
-  for (const key of new Set([...annual.keys(), ...previous.keys()])) {
-    const annualPage = annual.get(key);
-    const precedingPage = previous.get(key);
-    const useYear = annualPage && (annualPage.clicks >= MIN_CLICKS || !precedingPage?.clicks);
-    const was = useYear ? annualPage : precedingPage;
-    if (!was?.clicks) continue;
-    const baseline = useYear ? year! : prior;
-    const row = currentPages.get(key);
-    const clicksLost = was.clicks - (row?.clicks ?? 0);
-    if (clicksLost <= 0) continue;
-    if (!row) notes.add("For missing rows, clicks lost means the clicks previously reported. Current clicks are unknown.");
-    const fraction = clicksLost / was.clicks;
-    if (was.clicks < MIN_CLICKS || (fraction < LARGE_CHANGE && clicksLost < BIG_LOSS) || clicksLost <= 2 * Math.sqrt(was.clicks + (row?.clicks ?? 0))) {
-      small.push({ page: was.urls[0], clicks: { before: was.clicks, now: row?.clicks ?? null }, clicksLost });
-      continue;
+  const matters = (before: number, after: number) => before - after > 2 * Math.sqrt(before + after);
+  const counts = (before: number, after: number) => before >= MIN_CLICKS && matters(before, after) &&
+    ((before - after) / before >= LARGE_CHANGE || before - after >= BIG_LOSS);
+  const weigh = () => {
+    const { group, record } = pageGroups(crawl);
+    const [pages, previous, annual] = [now.rows, prior.rows, year?.rows ?? []].map(group);
+    const fallen = [], recent: Small[] = [], small: Small[] = [], other = { before: 0, now: 0 };
+    for (const key of new Set([...annual.keys(), ...previous.keys(), ...pages.keys()])) {
+      const row = pages.get(key);
+      const useYear = !!annual.get(key)?.clicks;
+      const was = useYear ? annual.get(key)! : previous.get(key);
+      const after = row?.clicks ?? 0;
+      if (was && counts(was.clicks, after)) {
+        fallen.push({ was, row, useYear, clicksLost: was.clicks - after });
+        continue;
+      }
+      other.before += was?.clicks ?? 0;
+      other.now += after;
+      const line = (p: Page) => ({ page: p.urls[0], clicks: { before: p.clicks, now: row?.clicks ?? null }, clicksLost: p.clicks - after });
+      const before = previous.get(key);
+      if (useYear && before && counts(before.clicks, after)) recent.push(line(before));
+      else if (was && matters(was.clicks, after)) small.push(line(was));
     }
+    for (const list of [fallen, recent, small]) list.sort((a, b) => b.clicksLost - a.clicksLost);
+    return { fallen, recent, small, other, record };
+  };
+
+  // An old address that is not in the crawl may have moved. Look before calling its clicks lost.
+  let result = weigh();
+  const absent = [...new Set([...result.fallen.flatMap((p) => p.was.urls), ...result.recent.map((p) => p.page)])].filter((url) => !crawl.records[url]);
+  const blocked = crawl.crawledAt && absent.length ? await former(siteUrl, crawl, absent, signal) : new Set<string>();
+  if (absent.length) result = weigh();
+  const { fallen, recent, small, other, record } = result;
+  const losses = fallen.map(({ was, row, useYear, clicksLost }) => {
+    if (!row) notes.add("For missing rows, clicks lost means the clicks previously reported. Current clicks are unknown.");
+    const baseline = useYear ? year! : prior;
     const page = was.urls[0];
     const r = blocked.has(page) ? undefined : record(page);
     const urls = [...new Set([...was.urls, ...(row?.urls ?? [])])];
+    const redirected = urls.filter((url) => url !== page && crawl.records[url]?.redirectChain?.length && spelling(url) !== spelling(page));
     const lastChange = edit(r);
     const ageDaysAtCrawl = lastChange && r ? daysBetween(lastChange.date, r.fetchedAt) : undefined;
-    const similar = row && baseline.clicks && now.clicks != null && Math.abs(fraction - (1 - now.clicks / baseline.clicks)) <= 0.1;
-    losses.push({
+    const similar = row && baseline.clicks && now.clicks != null && Math.abs(clicksLost / was.clicks - (1 - now.clicks / baseline.clicks)) <= 0.1;
+    return {
       page, comparison: useYear ? "last year" : "preceding 90 days", clicksLost, clicks: { before: was.clicks, now: row?.clicks ?? null },
       impressions: { before: was.impressions, now: row?.impressions ?? null },
       position: { before: position(was), now: row ? position(row) : null },
+      ...(redirected.length && { includes: `Clicks of ${redirected.length} old address${redirected.length === 1 ? "" : "es"} that now lead${redirected.length === 1 ? "s" : ""} to the same page.` }),
       ...(similar && { siteTrend: "Clicks fell about as much as on the whole site." }),
       lastChange: lastChange ?? "not known", ageDaysAtCrawl,
       ...(r?.fetchedAt && { checkedDaysAgo: ageInDays(r.fetchedAt) }),
@@ -288,11 +317,13 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
       sitemapLastmod: dates.get(r?.url ?? page),
       ...diagnosis(r, crawl.records, blocked.has(page), was, row),
       urls, previous: baseline.range,
-    });
-  }
-  losses.sort((a, b) => b.clicksLost - a.clicksLost);
-  small.sort((a, b) => b.clicksLost - a.clicksLost);
-  const smallClicks = small.reduce((n, p) => n + p.clicksLost, 0);
+    };
+  });
+  const unchecked = fallen.filter(({ was: { urls: [url] } }) => {
+    const r = record(url);
+    return !r?.status || r.error || [401, 403, 429].includes(r.status);
+  }).length;
+  if (unchecked > 10 && absent.length > FORMER_LIMIT) notes.add(`We looked up the ${FORMER_LIMIT} old addresses with the most clicks. Others in this list may have moved too.`);
   const mixed = main !== prior && losses.some((p) => p.previous === preceding);
   const why = !covers(lastYear) ? `Google's numbers for this site start on ${first}, so last year can't be compared.`
     : !year ? "Could not read last year's numbers." : "Google returned no pages last year.";
@@ -302,9 +333,13 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
         : "The same season last year. Holidays and search habits can shift." + (mixed ? " Pages without enough clicks last year use the preceding 90 days, which can reflect seasonal demand." : "") },
     siteClicks: { before: main.clicks, now: now.clicks }, ...(mixed && { precedingSiteClicks: prior.clicks }), hostsLeftOut,
     ...await updateCaveat(mixed ? preceding.startDate : current.startDate, current.endDate, main.range),
-    criteria: `At least ${MIN_CLICKS} clicks before and a loss of at least ${LARGE_CHANGE * 100}% or ${BIG_LOSS} clicks. The loss must also exceed 2 times the square root of both click counts added together.`,
-    smallerLosses: `${small.length.toLocaleString("en")} smaller page${small.length === 1 ? "" : "s"} lost ${smallClicks.toLocaleString("en")} clicks${small.length === 1 ? "" : " together"}.`,
-    ...(small.length && { largestOfThese: small.slice(0, 3) }),
+    criteria: `At least ${MIN_CLICKS} clicks before and a loss of at least ${LARGE_CHANGE * 100}% or ${BIG_LOSS} clicks, and more than chance explains.`,
+    otherPages: `All other pages together went from ${other.before.toLocaleString("en")} to ${other.now.toLocaleString("en")} clicks.`,
+    ...(small.length && { largestFallsAmongOthers: small.slice(0, 3) }),
+    ...(recent.length && { recentFalls: {
+      note: `${recent.length} page${recent.length === 1 ? " is" : "s are"} not below last year, but fell from the preceding 90 days. That can be the season.`,
+      pages: recent.slice(0, 3),
+    } }),
     unchecked, note: [...notes].join(" ") || undefined,
   };
   return { summary, losses, current, dimensionFilters };

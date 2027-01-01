@@ -174,7 +174,7 @@ export interface Robots {
 /** Disallow/Allow paths of the `*` group + every Sitemap: directive. */
 export function parseRobots(text: string): Robots {
   const { disallow, allow } = parseRobotsGroups(text)["*"] ?? { disallow: [], allow: [] };
-  const sitemaps = [...text.matchAll(/^\s*sitemap\s*:\s*([^\s#]+)/gim)].map((m) => m[1]);
+  const sitemaps = [...text.matchAll(/^[ \t\uFEFF]*sitemap[ \t]*:[ \t]*([^\s#]+)/gim)].map((m) => m[1]);
   return { disallow, allow, sitemaps };
 }
 
@@ -653,8 +653,9 @@ export async function checkFormerPages(siteUrl: string, records: CrawlCache, url
       if (records[url] || !inSite(url)) return;
       if (!(await mayRead(url))) return void blocked.add(url);
       if (budget.aborted) return;
-      const fr = await fetchFollowing(url, inSite, mayRead, budget);
-      if (budget.aborted) return;
+      const one = AbortSignal.any([budget, AbortSignal.timeout(5_000)]); // a silent address must not use up everyone's time
+      const fr = await fetchFollowing(url, inSite, mayRead, one);
+      if (one.aborted) return;
       records[url] = analyze(url, 0, fr, inSite);
       if (fr.landed && fr.chain.length && inSite(fr.finalUrl) && !records[fr.finalUrl]) {
         records[fr.finalUrl] = analyze(fr.finalUrl, 0, { ...fr, chain: [] }, inSite);

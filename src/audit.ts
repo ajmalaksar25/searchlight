@@ -228,8 +228,8 @@ export function analyzeHtml(
       const t = node["@type"];
       const types = Array.isArray(t) ? (t as string[]) : t ? [t as string] : [];
       jsonLdTypes.push(...types);
-      const main = node.mainEntityOfPage as { "@id"?: string; url?: string } | string | undefined;
-      const addresses = [node.url, typeof main === "string" ? main : main?.["@id"] ?? main?.url];
+      const mains = [node.mainEntityOfPage].flat() as ({ "@id"?: string; url?: string } | string | undefined)[];
+      const addresses = [node.url, node["@id"], ...mains.map((m) => typeof m === "string" ? m : m?.["@id"] ?? m?.url)];
       const elsewhere = addresses.some((u) => typeof u === "string" && normKey(u, opts.url) !== normKey(opts.url));
       if (!elsewhere && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
         published ??= modificationDay(node.datePublished);
@@ -247,10 +247,10 @@ export function analyzeHtml(
   $('meta[itemprop="dateModified" i]').each((_, el) => remember($(el).attr("content"), "dateModified"));
   if (!modified.size) $("time").slice(0, 32).each((_, el) => {
     const time = $(el);
-    const text = time.text().trim();
+    const text = edgeText(el).trim();
     if (text.length > 128) return;
     const prop = time.attr("itemprop")?.toLowerCase();
-    const label = el.previousSibling ? $(el.previousSibling).text().slice(-40) : "";
+    const label = el.previousSibling ? edgeText(el.previousSibling, true).slice(-40) : "";
     const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);
     const labelled = text && (inline || time.hasClass("updated") || /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i.test(label));
     if (!labelled && prop !== "datemodified" && prop !== "datepublished") return;
@@ -614,6 +614,20 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     twitter: sig.twitter,
     findings,
   };
+}
+
+type Node = { data?: string; children?: Node[] };
+
+/** The first (or last) characters of an element. Unclosed tags can hold the whole page, so never read all of it. */
+function edgeText(el: unknown, fromEnd = false, max = 130): string {
+  const open = [el as Node];
+  let text = "";
+  for (let steps = 0; open.length && text.length < max && steps < 1000; steps++) {
+    const { data, children } = open.pop()!;
+    if (children) for (const child of fromEnd ? children.slice(-max) : children.slice(0, max).reverse()) open.push(child);
+    else if (data) text = fromEnd ? data.slice(-max) + text : text + data.slice(0, max);
+  }
+  return text;
 }
 
 function safeHost(url: string): string | null {

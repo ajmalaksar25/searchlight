@@ -421,23 +421,25 @@ test("sitemap times may omit seconds and dates one day ahead allow for time zone
   assert.deepEqual(sitemaps.findings[0].examples.map((e) => e.page), [root + "c"]);
 });
 
-test("report large absolute losses and all smaller losses together", async () => {
+test("report large absolute losses and what all other pages did together", async () => {
   await garden({ big: "big" });
   const rows = (n) => Array.from({ length: 500 }, (_, i) => row("guide" + i, n));
   traffic([row("big", 10000), ...rows(29)], [row("big", 7000), ...rows(0)]);
   const { search } = await report();
   assert.equal(search.pages[0].clicksLost, 3000);
-  assert.match(search.smallerLosses, /500 smaller pages lost 14,500 clicks together/);
-  assert.equal(search.largestOfThese.length, 3);
-  assert.deepEqual(search.largestOfThese[0], { page: root + "guide0", clicks: { before: 29, now: 0 }, clicksLost: 29 });
-  assert.match(search.criteria, /30.*33%.*100.*2/);
+  assert.match(search.otherPages, /from 14,500 to 0 clicks/);
+  assert.equal(search.largestFallsAmongOthers.length, 3);
+  assert.deepEqual(search.largestFallsAmongOthers[0], { page: root + "guide0", clicks: { before: 29, now: 0 }, clicksLost: 29 });
+  assert.match(search.criteria, /30.*33%.*100.*chance/);
 });
 
-test("a weak year-ago baseline falls back per page, including pages with no current row", async () => {
+test("a page above last year is named apart when it fell from the preceding 90 days", async () => {
   await garden({ a: "guide", b: "product" });
   traffic([row("a", 5000), row("b", 90)], [row("a", 100)], { year: [row("a", 5), row("b", 60)] });
   const { search } = await report();
-  assert.deepEqual(search.pages.map((p) => [p.clicksLost, p.comparison]), [[4900, "preceding 90 days"], [60, "last year"]]);
+  assert.deepEqual(search.pages.map((p) => [p.clicksLost, p.comparison]), [[60, "last year"]]);
+  assert.match(search.recentFalls.note, /1 page is not below last year.*can be the season/);
+  assert.deepEqual(search.recentFalls.pages, [{ page: root + "a", clicks: { before: 5000, now: 100 }, clicksLost: 4900 }]);
   traffic([row("a", 5000)], []);
   assert.equal((await report()).search.pages[0].clicksLost, 5000);
 });
@@ -446,8 +448,8 @@ test("the destination's existing traffic cannot hide a redirect loss", async () 
   await garden({ old: move("") });
   traffic([row("", 1000), row("old", 300)], [row("", 1000)]);
   const { search } = await report();
-  assert.deepEqual(search.pages.map((p) => [p.page, p.clicksLost]), [[root + "old", 300]]);
-  assert.match(search.pages[0].signal, /redirect/);
+  assert.deepEqual(search.pages.map((p) => [p.page, p.clicksLost]), [[root, 300]]);
+  assert.match(search.pages[0].includes, /1 old address that now leads/);
 });
 
 test("a separate live slash address wins over a redirect on the other spelling", async () => {
@@ -533,7 +535,7 @@ test("read old addresses in order of clicks, include a different canonical, and 
 test("an old address still appears when its live check runs out of time", async (t) => {
   await garden({});
   const timeout = AbortSignal.timeout;
-  t.mock.method(AbortSignal, "timeout", (ms) => ms === 20000 ? AbortSignal.abort() : timeout(ms));
+  t.mock.method(AbortSignal, "timeout", (ms) => ms === 10_000 ? AbortSignal.abort() : timeout(ms));
   traffic([row("archive", 200)], []);
   const { search } = await report();
   assert.equal(search.unchecked, 1);
@@ -595,3 +597,73 @@ for (const tag of ["time", "loc"]) {
     assert.ok(ms < 1000);
   });
 }
+
+test("a moved page that keeps its clicks is not a loss", async () => {
+  const posts = Object.fromEntries(Array.from({ length: 30 }, (_, i) => ["blog/" + i, i]));
+  await garden({ "2024/guide": move("guide"), guide: "guide", two: move("one"), one: "one",
+    ...Object.fromEntries(Object.keys(posts).flatMap((p) => [["old-" + p, move(p)], [p, "post"]])) });
+  const all = (from, to) => [row("2024/guide", from[0]), row("guide", to[0]), row("one", from[1] + to[1]), row("two", from[2]),
+    ...Object.keys(posts).flatMap((p) => [row("old-" + p, from[3]), row(p, to[3])])].filter((r) => r.clicks);
+  traffic(all([1000, 1000, 300, 200], [0, 0, 0, 0]), all([0, 0, 0, 0], [1000, 1300, 0, 200]));
+  const { search } = await report();
+  assert.equal(search.total, 0);
+  assert.equal(search.largestFallsAmongOthers, undefined);
+  assert.match(search.otherPages, /from 8,300 to 8,300/);
+});
+
+test("old addresses missing from the crawl are followed before their clicks count as lost", async () => {
+  const pages = { [feed]: "[]", [root]: "home", [sitemap]: xml({ guide: null }), [root + "guide"]: "guide", [root + "gone"]: { status: 404 } };
+  web({ ...pages, [root + "old"]: move("guide") });
+  await crawlSite(root, { reset: true });
+  traffic([row("old", 1000), row("gone", 200)], [row("guide", 1000)]);
+  const { search } = await report();
+  assert.deepEqual(search.pages.map((p) => [p.page, p.clicksLost]), [[root + "gone", 200]]);
+  assert.match(search.pages[0].signal, /404/);
+});
+
+test("one silent address does not stop the others, and the next page of results shows the same list", async () => {
+  const names = ["hangs", "a", "b", "c", "d"];
+  const pages = { [feed]: "[]", [root]: "home", [sitemap]: xml({}), ...Object.fromEntries(names.map((n) => [root + n, "text"])), [root + "hangs"]: { hangs: true } };
+  web(pages);
+  await crawlSite(root, { reset: true });
+  const asked = web(pages);
+  traffic(names.map((n, i) => row(n, 500 - i)), []);
+  const first = (await report({ limit: 2 })).search;
+  assert.equal(first.unchecked, 1);
+  assert.match(first.pages[0].signal, /not checked/i);
+  const second = (await report({ limit: 2, offset: first.nextOffset })).search;
+  const third = (await report({ limit: 2, offset: second.nextOffset })).search;
+  assert.deepEqual([first, second, third].flatMap((s) => s.pages.map((p) => p.page)), names.map((n) => root + n));
+  assert.equal(asked.filter((u) => u === root + "a").length, 1);
+});
+
+test("look up at most 50 old addresses and say so", async () => {
+  await garden({});
+  const names = Array.from({ length: 70 }, (_, i) => "p" + i);
+  const asked = web({ [feed]: "[]", [root]: "home", ...Object.fromEntries(names.map((n) => [root + n, "text"])) });
+  traffic(names.map((n, i) => row(n, 500 - i)), []);
+  const { search } = await report();
+  assert.equal(asked.filter((u) => /\/p\d+$/.test(u)).length, 50);
+  assert.equal(search.unchecked, 20);
+  assert.match(search.note, /50 old addresses with the most clicks/);
+});
+
+test("a page's own JSON-LD counts when it lists its addresses or carries its own @id", () => {
+  for (const extra of [{ mainEntityOfPage: [{ "@id": root }] }, { "@id": root + "#article" }]) {
+    const data = { "@type": "Article", dateModified: "2025-01-01", ...extra };
+    assert.equal(analyzeHtml(`<script type="application/ld+json">${JSON.stringify(data)}</script>`, { url: root }).modified?.date, "2025-01-01");
+  }
+  const other = { "@type": "Article", "@id": root + "other", dateModified: "2025-01-01" };
+  assert.equal(analyzeHtml(`<script type="application/ld+json">${JSON.stringify(other)}</script>`, { url: root }).modified, undefined);
+});
+
+test("unclosed time tags cost no more than unclosed spans", () => {
+  const ms = (tag) => {
+    const start = performance.now();
+    analyzeHtml(`<${tag}>${"x ".repeat(500)}`.repeat(1900), { url: root });
+    return performance.now() - start;
+  };
+  ms("b");
+  const [span, time] = [ms("span"), ms("time")];
+  assert.ok(time < span * 3 + 500, `time ${time} ms, span ${span} ms`);
+});
