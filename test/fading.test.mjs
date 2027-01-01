@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import google from "../test-support/fake-google.cjs";
 import { account, call, web } from "../test-support/one-site.mjs";
 
 const { crawlSite, loadCrawl } = await import("../dist/crawl.js");
@@ -450,7 +451,7 @@ test("a page above last year is named apart when it fell from the preceding 90 d
   traffic([row("a", 5000), row("b", 90)], [row("a", 100)], { year: [row("a", 5), row("b", 60)] });
   const { search } = await report();
   assert.deepEqual(search.pages.map((p) => [p.clicksLost, p.comparison]), [[60, "last year"]]);
-  assert.match(search.recentFalls.note, /1 page is not below last year.*can be the season/);
+  assert.match(search.recentFalls.note, /1 page did not fall enough against last year.*can be the season/);
   assert.deepEqual(search.recentFalls.pages, [{ page: root + "a", clicks: { before: 5000, now: 100 }, clicksLost: 4900 }]);
   traffic([row("a", 5000)], []);
   assert.equal((await report()).search.pages[0].clicksLost, 5000);
@@ -657,7 +658,7 @@ test("look up at most 50 old addresses and say so", async () => {
   const { search } = await report();
   assert.equal(asked.filter((u) => /\/p\d+$/.test(u)).length, 50);
   assert.equal(search.unchecked, 20);
-  assert.match(search.note, /50 old addresses with the most clicks/);
+  assert.match(search.note, /follow 50 of 70 old addresses/);
 });
 
 test("a page's own JSON-LD counts when it lists its addresses or carries its own @id", () => {
@@ -678,4 +679,46 @@ test("unclosed time tags cost no more than unclosed spans", () => {
   ms("b");
   const [span, time] = [ms("span"), ms("time")];
   assert.ok(time < span * 3 + 500, `time ${time} ms, span ${span} ms`);
+});
+
+test("a slow total never hides the list", async (t) => {
+  await garden({ a: "guide" });
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => timer(fn, ms === 15000 ? 5 : ms, ...args));
+  const calls = traffic([row("a", 500)], [row("a", 5)]);
+  const answer = google.state.api;
+  google.state.api = (url, body) => body?.dimensions?.length === 0 && body.startDate === "2026-07-03" ? new Promise(() => {}) : answer(url, body);
+  const { search } = await report();
+  assert.ok(calls.length);
+  assert.equal(search.pages[0].clicksLost, 495);
+});
+
+test("several small old addresses that lead to one page add up to a loss", async () => {
+  await garden({ guide: "guide" });
+  const names = ["a", "b", "c", "d"];
+  web({ [feed]: "[]", [root]: "home", [root + "guide"]: "guide", ...Object.fromEntries(names.map((n) => [root + n, move("guide")])) });
+  traffic([row("guide", 100), ...names.map((n) => row(n, 25))], [row("guide", 100)]);
+  const { search } = await report();
+  assert.deepEqual(search.pages.map((p) => [p.page, p.clicks.before, p.clicks.now]), [[root + "guide", 200, 100]]);
+  assert.match(search.pages[0].includes, /4 old addresses/);
+});
+
+test("two live pages that differ only by a slash stay apart when each calls itself the real one", async () => {
+  const own = (path) => `<link rel="canonical" href="${root + path}">`;
+  await garden({ store: own("store"), "store/": own("store/"), blog: own("blog/"), "blog/": own("blog/") });
+  traffic([row("store", 500), row("store/", 10), row("blog", 500), row("blog/", 10)], [row("store/", 510), row("blog/", 510)]);
+  assert.deepEqual((await report()).search.pages.map((p) => [p.page, p.clicksLost]), [[root + "store", 500]]);
+});
+
+test("the sum of the other pages uses one period", async () => {
+  await garden({ a: "a", b: "b" });
+  traffic([row("a", 200), row("b", 1000)], [row("a", 1000), row("b", 910)], { year: [row("a", 1000)] });
+  assert.equal((await report()).search.otherPages, "All pages together went from 1,000 to 1,910 clicks.");
+});
+
+test("a sidebar article's dates do not belong to the page", () => {
+  const meta = (date) => `<meta itemprop="dateModified" content="${date}">`;
+  const date = (html) => analyzeHtml(html, { url: root }).modified?.date;
+  assert.equal(date(`<aside><article>${meta("2023-01-01")}</article></aside><article>${meta("2026-05-01")}</article>`), "2026-05-01");
+  assert.equal(date(`<div class="sidebar">${meta("2023-01-01")}</div><p>text</p>`), undefined);
 });

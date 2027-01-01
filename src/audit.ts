@@ -206,7 +206,8 @@ export function analyzeHtml(
 
   const jsonLdTypes: string[] = [];
   const modified = new Map<string, string>();
-  let published = modificationDay($('meta[property="article:published_time" i], meta[itemprop="datePublished" i]').attr("content"));
+  const own = (selector: string) => $(selector).filter((_, el) => belongsToPage(el)).attr("content");
+  let published = modificationDay($('meta[property="article:published_time" i]').attr("content") ?? own('meta[itemprop="datePublished" i]'));
   const today = new Date().toISOString().slice(0, 10);
   const remember = (value: unknown, source: string) => {
     const date = modificationDay(value);
@@ -244,7 +245,7 @@ export function analyzeHtml(
   });
 
   $('meta[property="article:modified_time" i], meta[name="article:modified_time" i]').each((_, el) => remember($(el).attr("content"), "article:modified_time"));
-  $('meta[itemprop="dateModified" i]').each((_, el) => remember($(el).attr("content"), "dateModified"));
+  remember(own('meta[itemprop="dateModified" i]'), "dateModified");
   if (!modified.size) $("time").slice(0, 32).each((_, el) => {
     const time = $(el);
     const text = edgeText(el).trim();
@@ -254,16 +255,7 @@ export function analyzeHtml(
     const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);
     const labelled = text && (inline || time.hasClass("updated") || /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i.test(label));
     if (!labelled && prop !== "datemodified" && prop !== "datepublished") return;
-    let article = false;
-    for (let node = el; node; ) {
-      const a = node.attribs;
-      if (node.name === "article" && article) return;
-      article ||= node.name === "article";
-      if (/^(aside|nav|template|noscript)$/.test(node.name) || "hidden" in a || a["aria-hidden"] === "true" ||
-          /comment|related/i.test([a.id, a.class, a.itemprop].join(" ")) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style)) return;
-      if (node.parent?.type !== "tag") break;
-      node = node.parent;
-    }
+    if (!belongsToPage(el)) return;
     const value = time.attr("datetime") ?? inline?.[1] ?? text;
     if (prop === "datepublished") published ??= modificationDay(value);
     else remember(value, prop === "datemodified" ? "dateModified" : "time");
@@ -614,6 +606,21 @@ export async function auditPage(rawUrl: string): Promise<AuditResult> {
     twitter: sig.twitter,
     findings,
   };
+}
+
+type Tag = { name: string; attribs: Record<string, string>; parent?: unknown };
+
+/** False inside hidden parts, sidebars, comments, related posts, and an article within an article. */
+function belongsToPage(el: unknown): boolean {
+  let article = false;
+  for (let node = el as Tag | undefined; node?.attribs; node = node.parent as Tag | undefined) {
+    const a = node.attribs;
+    if (node.name === "article" && article) return false;
+    article ||= node.name === "article";
+    if (/^(aside|nav|template|noscript)$/.test(node.name) || "hidden" in a || a["aria-hidden"] === "true" ||
+        /comment|related|sidebar/i.test([a.id, a.class, a.itemprop].join(" ")) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style)) return false;
+  }
+  return true;
 }
 
 type Node = { data?: string; children?: Node[] };
