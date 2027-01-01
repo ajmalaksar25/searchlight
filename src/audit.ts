@@ -230,8 +230,8 @@ export function analyzeHtml(
     for (const node of (Array.isArray(arr) ? arr : [arr]) as Record<string, unknown>[]) {
       if (!node || typeof node !== "object") continue;
       const t = node["@type"];
-      const types = Array.isArray(t) ? (t as string[]) : t ? [t as string] : [];
-      jsonLdTypes.push(...types);
+      const types = [...new Set(Array.isArray(t) ? (t as string[]) : t ? [t as string] : [])];
+      for (const ty of types) jsonLdTypes.push(ty);
       const mains = [node.mainEntityOfPage].flat() as ({ "@id"?: string; url?: string } | string | undefined)[];
       const addresses = [node.url, node["@id"], ...mains.map((m) => typeof m === "string" ? m : m?.["@id"] ?? m?.url)];
       const elsewhere = addresses.some((u) => typeof u === "string" && normKey(u, opts.url) !== normKey(opts.url));
@@ -244,7 +244,7 @@ export function analyzeHtml(
           if (!(prop in node)) schemaIssues.push(`${ty} is missing "${prop}"`);
         }
         const person = ty === "ProfilePage" ? node.mainEntity as Record<string, unknown> | undefined : undefined;
-        if (person && typeof person === "object" && !person.name && !person["@id"]) schemaIssues.push('ProfilePage is missing the "name" in "mainEntity"');
+        if (person && typeof person === "object" && !person.name && !person.alternateName && !person["@id"]) schemaIssues.push('ProfilePage is missing the "name" in "mainEntity"');
       }
     }
   });

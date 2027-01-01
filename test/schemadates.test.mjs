@@ -27,7 +27,7 @@ test("dates that do not exist or are not ISO 8601 are found", () => {
   assert.equal(one("29 May 2025", "Recipe", "datePublished").use, "2025-05-29");
   assert.equal(one("2027-01-01 08:00:00").use, "2027-01-01T08:00:00+00:00");
   assert.equal(one("2027-01-01 08:00:00+05:30").use, "2027-01-01T08:00:00+05:30");
-  for (const v of ["01/02/2027", "Foo 31, 2027", "2027-02-30 08:00:00"]) assert.match(one(v).use, /^a date like/, v);
+  for (const v of ["01/02/2027", "Foo 31, 2027", "2027-02-30 08:00:00", "February 29, 2025", "31 April 2026"]) assert.match(one(v).use, /^a date like/, v);
 });
 
 test("a bare day is fine where Google accepts it, a date that does not exist is not", () => {
@@ -44,11 +44,14 @@ test("nested items are read, and the same mistake counts once", () => {
   const comments = Array.from({ length: 500 }, () => ({ "@type": "Comment", datePublished: "2026-01-01" }));
   const found = dates({ "@graph": [{ "@type": ["Article", "TechArticle"], datePublished: "2026-01-01", comment: comments, video: { "@type": "VideoObject", uploadDate: "2026-01-01" } }] });
   assert.deepEqual(found.map((f) => f.where), ["Article datePublished", "VideoObject uploadDate", "Comment datePublished"]);
+  const live = dates({ "@type": "VideoObject", uploadDate: "2027-01-01T08:00:00Z", publication: { "@type": "BroadcastEvent", startDate: "2027-01-01", endDate: "2027-01-01T09:00:00Z" } });
+  assert.deepEqual(live.map((f) => f.where), ["BroadcastEvent startDate"]);
 });
 
 test("odd structured data never breaks the page check", () => {
   for (const v of [null, 5, "x", [], [null], { "@type": null }, { "@type": ["Article", 5], datePublished: 20270101 }, { "@type": "Article", datePublished: null, dateModified: ["2027-01-01"] }]) assert.deepEqual(dates(v), []);
   assert.equal(one("x".repeat(5000)).value.length, 60);
+  assert.deepEqual(dates({ "@type": Array(200_000).fill("Thing") }), []);
 });
 
 test("only what Google requires is called missing", () => {
@@ -57,6 +60,7 @@ test("only what Google requires is called missing", () => {
   assert.deepEqual(issues({ "@type": "ProfilePage" }), ['ProfilePage is missing "mainEntity"']);
   assert.deepEqual(issues({ "@type": "ProfilePage", mainEntity: { "@type": "Person" } }), ['ProfilePage is missing the "name" in "mainEntity"']);
   assert.deepEqual(issues({ "@type": "ProfilePage", mainEntity: { "@id": "#me" } }), []);
+  assert.deepEqual(issues({ "@type": "ProfilePage", mainEntity: { "@type": "Person", alternateName: "@alex" } }), []);
 });
 
 test("the site audit lists the pages with the value and the correction, and an older crawl is not proof of a new mistake", async () => {

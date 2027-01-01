@@ -11,6 +11,7 @@ const TIME_NEEDED: Record<string, string[]> = {
   Article: edits, NewsArticle: edits, BlogPosting: edits,
   DiscussionForumPosting: edits, SocialMediaPosting: edits, Comment: edits, Question: edits, Answer: edits,
   VideoObject: ["uploadDate", "expires"],
+  BroadcastEvent: ["startDate", "endDate"],
 };
 /** Google accepts a bare day here, and takes the time zone of an event from its place. */
 const DAY_ENOUGH: Record<string, string[]> = {
@@ -33,7 +34,8 @@ function problemWith(value: string, timeNeeded: boolean): Pick<SchemaDate, "prob
   if (is(local, text)) return timeNeeded ? { problem: "no time zone", use: `${text}+00:00` } : undefined;
   // With the month as a word or only the T missing, the meaning is certain. 01/02/2027 could be two different days.
   const spelled = /^([a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [a-z]{3,9}\.? \d{4})$/i.test(text) ? Date.parse(`${text} UTC`) : NaN;
-  const meant = Number.isNaN(spelled) ? text.replace(/^(\S+) +(?=\d\d:)/, "$1T") : new Date(spelled).toISOString().slice(0, 10);
+  const exists = new Date(spelled).getUTCDate() === Number(text.match(/\b\d{1,2}\b/)?.[0]); // February 30 would become March 2
+  const meant = !exists ? text.replace(/^(\S+) +(?=\d\d:)/, "$1T") : new Date(spelled).toISOString().slice(0, 10);
   const known = [day, zoned, local].some((format) => is(format, meant));
   const use = known ? problemWith(meant, timeNeeded)?.use ?? meant : timeNeeded ? "a date like 2027-01-31T12:00:00+00:00" : "a date like 2027-01-31";
   return { problem: text ? "not a complete date in the ISO 8601 format" : "empty", use };
@@ -62,5 +64,5 @@ export function checkSchemaDates(data: unknown, found: SchemaDate[]): void {
   }
 }
 
-export const DATES_WHY = "Google asks for a date, a time and a time zone in these fields. It reports them in Search Console as \"Invalid datetime value\", \"missing a timezone\" or \"not in ISO 8601 format\". A missing time or time zone is a small thing: it doesn't keep a page out of Google. A date Google can't read at all can cost the page its rich result.";
-export const DATES_FIX = "Replace each value with its `use`, with the real time and your own time zone if you know them. If you only know the day, noon keeps it the same day almost everywhere. Keep it the same as the date people see on the page.";
+export const DATES_WHY = "Google reads these dates only in the ISO 8601 format. For articles, profiles, forum posts and videos it also asks for a time and a time zone. It reports them in Search Console as \"Invalid datetime value\", \"missing a timezone\" or \"not in ISO 8601 format\". A missing time or time zone is a small thing: it doesn't keep a page out of Google. A date Google can't read at all can cost the page its rich result.";
+export const DATES_FIX = "Replace each value with its `use`, with the real time and your own time zone if it has them. If you only know the day, noon keeps it the same day almost everywhere. Keep it the same as the date people see on the page.";
