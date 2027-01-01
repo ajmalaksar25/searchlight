@@ -167,15 +167,14 @@ With your site's code open, Searchlight doesn't stop at the advice: the agent ma
 | **Explain** | Triages every finding in plain language with a worry-level: fix now, worth improving, or normal and safe to ignore. |
 | **Fix** | Edits your repository, framework-aware: canonical and host conflicts, redirect loops, sitemaps, metadata, structured data, the analytics tag. |
 | **Deploy** | Commits and ships through your existing pipeline. Edits only count once they are live. |
-| **Verify** | Re-audits the live site and confirms the fix in a real browser: the redirect resolves, the tag fires, the canonical agrees. |
+| **Verify** | Checks the live site again: the redirect resolves, the canonical agrees, the tag is on the page. If your agent has a browser, it can watch the tag fire. |
 
 ### Proof
 
 A live run on **zawaaj.in** (a custom Next.js site with a host and canonical conflict and
 missing analytics) went from audit **90 → 98** — canonical set, host redirect aligned
 (`www → apex`), meta trimmed, GA4 installed and verified firing, sitemap submitted — in about
-**50 minutes** (≈25 minutes active; the rest idle waiting on a redeploy), versus a 4–6 hour
-manual baseline for a skilled developer. The full annotated run is on the
+**50 minutes** (≈25 minutes active; the rest idle waiting on a redeploy). The full annotated run is on the
 [website](https://searchlight.ajmalaksar.com/#proof).
 
 > Searchlight automates the diagnosis and the fix. It does **not** design your ecommerce
