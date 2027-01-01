@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ok, fail } from "../util/result.js";
+import { ok, fail, type ToolResult } from "../util/result.js";
 import {
   captureSnapshot,
   listSnapshotDates,
@@ -9,6 +9,8 @@ import {
 import { updateCaveat } from "../ranking.js";
 import { watchSite } from "../watch.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
+
+const watches = new Map<string, Promise<ToolResult>>();
 
 /**
  * Baseline snapshots + progress reports. Capture freezes today's health so a
@@ -21,20 +23,30 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Watch a site for new SEO problems",
       description:
-        "Run once now or schedule this tool in your AI app. Crawl the live site and compare with the previous watch. " +
-        "The first run saves a starting point. Later runs report new serious problems and what recovered. " +
-        "An empty changes list needs no alert. Works without Google. Signing in adds URL inspections (uses quota) " +
-        "and search clicks. Watch keeps its own history, separate from saved crawls and baselines.",
+        "Check for new SEO problems, recoveries and earlier alerts still open. The first run saves a starting point. " +
+        "Schedule in your AI app. If still checking, call again in a minute for the result. " +
+        "Signing in adds weekly clicks and up to 500 Google URL inspections per run. Saved crawls and baselines stay separate.",
       inputSchema: {
         siteUrl: siteUrlOptional,
         maxPages: z.number().int().min(1).max(5000).optional().describe("Maximum pages per run. Default 150."),
       },
     },
     async ({ siteUrl, maxPages }) => {
+      let timer: NodeJS.Timeout | undefined;
       try {
-        return ok(await watchSite(ctx.resolveSite(siteUrl).siteUrl, maxPages));
+        const site = ctx.resolveSite(siteUrl).siteUrl;
+        const run = watches.get(site) ?? Promise.resolve().then(() => watchSite(site, maxPages)).then(ok, fail);
+        watches.set(site, run);
+        const result = await Promise.race([run, new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 44_000);
+        })]);
+        if (!result) return ok({ siteUrl: site, headline: "Still checking. Call watch_site again in a minute." });
+        if (watches.get(site) === run) watches.delete(site);
+        return result;
       } catch (e) {
         return fail(e);
+      } finally {
+        clearTimeout(timer);
       }
     },
   );

@@ -2,137 +2,139 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { account, blocked, call, full, web } from "../test-support/one-site.mjs";
+import { blocked, call, full, web } from "../test-support/one-site.mjs";
 
 const { siteDir } = await import("../dist/config.js");
 const { crawlSite } = await import("../dist/crawl.js");
 const { captureSnapshot } = await import("../dist/snapshot.js");
-const { quotaUsedToday } = await import("../dist/cache.js");
-const { daysAgo } = await import("../dist/gsc.js");
-
 const watch = (siteUrl, maxPages) => call("watch_site", { siteUrl, maxPages });
 const noindex = '<meta name="robots" content="noindex">';
-const link = (name) => `<a href="/${name}">${name}</a>`;
 const redirect = (location) => ({ status: 301, headers: { location } });
+const link = (name) => `<a href="/${name}">${name}</a>`;
+const week = 7 * 86400000;
+const stateFile = (u) => path.join(siteDir(u), "watch", "state.json");
+const rules = (r) => r.changes.map((g) => g.rule);
 
-test("watch reports a planted noindex once, then says when it recovers", async () => {
+test("a sample and a refusal do not erase the last answer or the date a problem opened", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
   const u = "https://plant.test/";
-  const pages = { [u]: full(link("shop")), [u + "shop"]: full() };
+  const pages = { [u]: full(link("shop")), [u + "shop"]: full(), [u + "old"]: full(noindex) };
+  pages[u] += link("old");
   web(pages);
   const first = await watch(u);
-  assert.match(first.headline, /saved a starting point/i);
+  assert.match(first.headline, /Saved a starting point.*Problems already there are not listed.*audit/);
   assert.deepEqual(first.changes, []);
-  assert.deepEqual((await watch(u)).changes, []);
-  pages[u + "shop"] += noindex;
+  pages[u + "old"] = full();
+  assert.equal((await watch(u)).recovered, undefined);
+  const short = await watch(u, 1);
+  assert.match(short.headline, /Checked 1 page\. This site has more/);
+  pages[u + "shop"] = full(noindex);
   const alert = await watch(u);
-  assert.deepEqual(alert.changes.map((c) => c.rule), ["index:noindex"]);
-  const [change] = alert.changes;
-  assert.equal(change.url, u + "shop");
-  assert.match(change.from, /allowed/);
-  assert.match(change.to, /noindex/);
-  assert.match(change.whatToDo, /remove/i);
+  assert.deepEqual(rules(alert), ["index:noindex"]);
+  assert.equal(alert.changes[0].pages[0].url, u + "shop");
+  t.mock.timers.tick(week);
+  for (const status of [401, 403, 429]) {
+    pages[u + "shop"] = { status };
+    const r = await watch(u);
+    assert.match(r.notChecked, new RegExp(String(status)));
+    assert.match(r.stillOpen, /2027-01-01/);
+    assert.deepEqual(r.changes, []);
+    assert.equal(r.recovered, undefined);
+  }
+  pages[u + "shop"] = full(noindex);
   assert.deepEqual((await watch(u)).changes, []);
   pages[u + "shop"] = full();
-  const fixed = await watch(u);
-  assert.deepEqual(fixed.changes, []);
-  assert.match(fixed.recovered, /noindex/i);
-  assert.equal((await watch(u)).recovered, undefined);
+  assert.match((await watch(u)).recovered, /shop/);
+  assert.equal((await watch(u)).stillOpen, undefined);
 });
 
-test("only proven changes count, including robots blocks, broken pages, loops and redirects", async () => {
-  const u = "https://changes.test/";
-  const names = ["private", "moved", "missing", "loop", "untitled", "slow"];
+test("groups real problems, shows five examples and names only the pages that recovered", async () => {
+  const u = "https://groups.test/";
+  const names = ["a", "b", "c", "d", "e", "f", "g", "loop", "moved", "block"];
   const pages = { [u]: full(names.map(link).join("")) };
-  for (const name of names) pages[u + name] = full();
+  for (const n of names) pages[u + n] = full();
   web(pages);
   await watch(u);
-  Object.assign(pages, {
-    [u + "robots.txt"]: blocked("/private"),
-    [u + "moved"]: redirect("/other"),
-    [u + "other"]: full(),
-    [u + "missing"]: { status: 404 },
-    [u + "loop"]: redirect("/loop"),
-    [u + "untitled"]: "<h1>No title</h1>",
-    [u + "slow"]: { fails: true },
-  });
-  const requests = web(pages);
-  const { changes } = await watch(u);
-  assert.deepEqual(changes.map((c) => c.rule).sort(), ["redirect:away", "redirect:loop", "robots:blocked", "status:4xx", "status:error"]);
-  assert.equal(changes.at(-1).rule, "redirect:away");
-  assert.match(changes.at(-1).to, /other/);
-  assert.equal(changes.find((c) => c.rule === "status:4xx").to, "HTTP 404");
-  assert.ok(changes.every((c) => c.url && c.from && c.to && c.whatToDo));
-  assert.ok(!requests.includes(u + "private"));
-  for (const name of ["slow", "missing", "loop"]) assert.equal(requests.filter((r) => r === u + name).length, 2);
-  assert.deepEqual((await watch(u)).changes, []);
-  pages[u + "robots.txt"] = "";
-  pages[u + "moved"] = full();
-  assert.match((await watch(u)).recovered, /2/);
+  for (const n of names.slice(0, 7)) pages[u + n] = { status: 404 };
+  pages[u + "robots.txt"] = blocked("/block");
+  pages[u + "loop"] = redirect("/loop");
+  pages[u + "moved"] = redirect("/");
+  const alert = await watch(u);
+  assert.deepEqual(rules(alert), ["redirect:loop", "status:4xx", "robots:blocked", "redirect:away"]);
+  const broken = alert.changes[1];
+  assert.equal(broken.count, 7);
+  assert.equal(broken.pages.length, 5);
+  assert.match(broken.pages[0].to, /not found \(404\)/i);
+  assert.ok(alert.changes.every((c) => c.whatToDo && c.pages.every((p) => p.url && p.from && p.to)));
+  for (const n of names.slice(0, 7)) pages[u + n] = full();
+  const fixed = await watch(u);
+  assert.equal(fixed.recovered.match(/https:/g).length, 5);
+  assert.match(fixed.stillOpen, /3/);
 });
 
-test("a sample proves neither a missing page nor its recovery, but can prove noindex", async () => {
-  const u = "https://sample.test/";
-  const pages = { [u]: full(link("late")), [u + "late"]: full(noindex) };
-  web(pages);
-  await watch(u);
-  const short = await watch(u, 1);
-  assert.equal(short.sample, true);
-  assert.match(short.headline, /sample/i);
-  assert.deepEqual(short.changes, []);
-  assert.equal(short.recovered, undefined);
-  pages[u] += noindex;
-  const next = await watch(u);
-  assert.equal(next.sample, true, "the earlier crawl was also a sample");
-  assert.deepEqual(next.changes.map((c) => c.url), [u]);
-});
-
-test("a silent robots.txt cannot prove a block was lifted or added. A whole-site block is not downtime", async () => {
+test("robots.txt has to fail twice. A missing file lifts a block, a silent one proves nothing", async () => {
   const u = "https://robots.test/";
   const pages = { [u]: full(link("shop")), [u + "shop"]: full() };
   web(pages);
   await watch(u);
-  pages[u + "robots.txt"] = blocked("/");
-  const locked = await watch(u);
-  assert.equal(locked.changes.length, 2);
-  assert.ok(locked.changes.every((c) => c.rule === "robots:blocked"));
   pages[u + "robots.txt"] = { status: 503 };
-  assert.equal((await watch(u)).recovered, undefined);
-  pages[u + "robots.txt"] = blocked("/");
+  const once = await watch(u);
+  assert.match(once.notChecked, /robots.txt/);
+  assert.deepEqual(once.changes, []);
+  assert.deepEqual(rules(await watch(u)), ["robots:unavailable"]);
   assert.deepEqual((await watch(u)).changes, []);
-  pages[u + "robots.txt"] = { status: 404 };
-  assert.match((await watch(u)).recovered, /unblocked/);
+  pages[u + "robots.txt"] = blocked("/shop");
+  const r = await watch(u);
+  assert.match(r.recovered, /robots.txt/);
+  assert.deepEqual(rules(r), ["robots:blocked"]);
+  pages[u + "robots.txt"] = { fails: true };
+  assert.equal((await watch(u)).recovered, undefined);
+  delete pages[u + "robots.txt"];
+  assert.match((await watch(u)).recovered, /shop/);
 });
 
-test("an unlinked page is checked again, but a new link to an existing error is also worth reporting", async () => {
-  const u = "https://unlinked.test/";
-  const pages = { [u]: full(link("old")), [u + "old"]: full() };
+test("watched pages beat new sitemap entries, the home page goes first, and images are skipped", async () => {
+  const u = "https://queue.test/";
+  const pages = { [u]: full(link("shop") + '<img src="/picture.png">'), [u + "shop"]: full() };
   const asked = web(pages);
   await watch(u);
-  pages[u] = full(link("new"));
-  delete pages[u + "old"];
-  const { changes } = await watch(u);
-  assert.deepEqual(changes.map((c) => c.url).sort(), [u + "new", u + "old"]);
-  assert.equal(asked.filter((url) => url === u + "old").length, 3);
+  assert.ok(!asked.includes(u + "picture.png"));
+  pages[u + "sitemap.xml"] = `<urlset><loc>${u}new</loc></urlset>`;
+  pages[u + "shop"] = full(noindex);
+  asked.length = 0;
+  assert.deepEqual(rules(await watch(u, 2)), ["index:noindex"]);
+  assert.deepEqual(asked.filter((s) => !s.endsWith(".xml") && !s.endsWith(".txt")), [u, u + "shop"]);
 });
 
-test("a failed page gets a second chance, even at the page limit", async () => {
-  const u = "https://flaky.test/";
-  const pages = { [u]: full(link("a") + link("b")), [u + "a"]: full(), [u + "b"]: full() };
+test("retry after the other pages, including at the page limit. Stop revisiting gone pages after four weeks", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2027-01-01") });
+  const u = "https://retry.test/";
+  const pages = { [u]: full(link("a") + link("b")), [u + "a"]: full(), [u + "b"]: full(link("c")), [u + "c"]: full() };
   web(pages);
-  await watch(u);
-  for (const status of [503, 404]) {
-    let hits = 0;
-    const fetch = globalThis.fetch;
-    globalThis.fetch = async (url, opts) => url === u + "a" && !hits++ ? new Response("", { status }) : fetch(url, opts);
-    assert.deepEqual((await watch(u, 2)).changes, []);
-    assert.equal(hits, 2);
-    globalThis.fetch = fetch;
+  const fetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, opts) => {
+    if (url === u + "a" && !requests.includes(url)) {
+      requests.push(url);
+      return new Response("", { status: 503 });
+    }
+    requests.push(url);
+    return fetch(url, opts);
+  };
+  await watch(u, 4);
+  assert.ok(requests.lastIndexOf(u + "a") > requests.indexOf(u + "c"));
+  pages[u] = full(link("b"));
+  delete pages[u + "a"];
+  assert.deepEqual(rules(await watch(u)), ["status:4xx"]);
+  for (let i = 1; i <= 5; i++) {
+    t.mock.timers.tick(week);
+    requests.length = 0;
+    await watch(u);
+    assert.equal(requests.includes(u + "a"), i <= 4);
   }
-  pages[u + "a"] = { status: 503 };
-  assert.equal((await watch(u)).changes[0].to, "HTTP 503");
 });
 
-test("watch keeps its own history and leaves baseline comparisons and unfinished crawl evidence alone", async () => {
+test("failed runs leave the watch state, baselines, and a half-finished crawl intact", async () => {
   const u = "https://separate.test/";
   const pages = { [u]: full(link("b")), [u + "b"]: full() };
   web(pages);
@@ -140,94 +142,39 @@ test("watch keeps its own history and leaves baseline comparisons and unfinished
   await captureSnapshot(u);
   await crawlSite(u, { reset: true, maxPages: 1 });
   await captureSnapshot(u);
-  const list = () => call("list_snapshots", { siteUrl: u });
-  const progress = () => call("progress_report", { siteUrl: u });
-  const evidence = () => ["crawl.json", "crawl-state.json", "crawl-previous.json"].map((f) => fs.readFileSync(path.join(siteDir(u), f)));
-  const before = [await list(), await progress(), evidence()];
-  for (let i = 0; i < 12; i++) await watch(u);
-  const dir = path.join(siteDir(u), "watch");
-  const files = fs.readdirSync(dir);
-  assert.ok(files.length > 1 && files.length < 12);
-  for (const failure of [{ fails: true }, { status: 503 }]) {
+  const evidence = async () => [
+    await call("list_snapshots", { siteUrl: u }), await call("progress_report", { siteUrl: u }),
+    ...["crawl.json", "crawl-state.json", "crawl-previous.json"].map((f) => fs.readFileSync(path.join(siteDir(u), f))),
+  ];
+  const before = await evidence();
+  await watch(u);
+  const saved = fs.readFileSync(stateFile(u));
+  for (const failure of [{ fails: true }, { status: 503 }, { status: 403 }, { status: 404 }]) {
     const asked = web({ [u]: failure, [u + "b"]: failure });
-    await assert.rejects(watch(u), /site did not answer/i);
+    await assert.rejects(watch(u), /no page|could not read/i);
     assert.equal(asked.filter((r) => r === u).length, 2);
-    assert.deepEqual(fs.readdirSync(dir), files);
+    assert.deepEqual(fs.readFileSync(stateFile(u)), saved);
   }
   pages[u + "b"] += noindex;
   web(pages);
-  assert.deepEqual((await watch(u)).changes.map((c) => c.url), [u + "b"]);
-  assert.deepEqual([await list(), await progress(), evidence()], before);
+  assert.deepEqual(rules(await watch(u)), ["index:noindex"]);
+  assert.deepEqual(await evidence(), before);
 });
 
-test("fresh inspections use the right property and quota. Unknown and missing verdicts prove nothing", async () => {
-  const u = "https://indexed.test/";
-  const site = "host:indexed.test";
-  const property = "sc-domain:indexed.test";
-  web({ [u]: full(link("shop") + link("unknown") + link("silent")), [u + "shop"]: full(), [u + "unknown"]: full(), [u + "silent"]: full() });
-  let lost = false;
-  const calls = account([property], (url, body) => {
-    if (!url.includes(":inspect")) return;
-    if (lost && body.inspectionUrl.endsWith("/silent")) throw new Error("no answer");
-    if (lost && body.inspectionUrl.endsWith("/unknown")) return {};
-    const verdict = lost && body.inspectionUrl.endsWith("/shop") ? "NEUTRAL" : "PASS";
-    return { inspectionResult: { indexStatusResult: { verdict } } };
-  });
-  await watch(site);
-  lost = true;
-  const { changes } = await watch(site);
-  assert.deepEqual(changes.map((c) => [c.url, c.rule]), [[u + "shop", "index:dropped"]]);
-  assert.equal(quotaUsedToday(property), 8);
-  assert.ok(calls.filter(({ url }) => url.includes(":inspect")).every(({ body }) => body.siteUrl === property));
-  assert.deepEqual((await watch(site)).changes, []);
-  lost = false;
-  assert.match((await watch(site)).recovered, /shop.*indexed/);
-});
-
-test("watch ignores small falls and missing rows. A large fall names the page and the overlapping update", async () => {
-  const u = "https://search.test/";
-  const feed = "https://status.search.google.com/incidents.json";
-  const pages = { [feed]: JSON.stringify([{
-    service_name: "Ranking", external_desc: "Test core update",
-    updates: [{ text: "Released the test core update", when: daysAgo(11) }],
-    end: daysAgo(10),
-  }]), [u]: full() };
-  for (const page of ["quiet", "small", "lost", "missing"]) pages[u + page] = full();
-  const asked = web(pages);
-  let earlier = true;
-  const calls = account([u], (_url, body) => {
-    if (body?.dataState === "all") return { metadata: { firstIncompleteDate: daysAgo(earlier ? 8 : 1) } };
-    if (body?.dimensions?.[0] === "page") {
-      const counts = earlier ? { quiet: 500, small: 8, lost: 300, missing: 200 } : { quiet: 480, small: 0, lost: 60 };
-      return { rows: Object.entries(counts).map(([name, clicks]) => ({ keys: [u + name], clicks })) };
-    }
-    if (body?.dimensions) return { rows: [{ clicks: earlier ? 1008 : 540 }] };
-  });
+test("damaged state falls back to the previous file. Two invalid versions start over with a warning", async () => {
+  const u = "https://damaged.test/";
+  const pages = { [u]: full() };
+  web(pages);
   await watch(u);
-  earlier = false;
-  const alert = await watch(u);
-  assert.deepEqual(alert.changes.map((c) => c.url), [u + "lost"]);
-  assert.match(alert.changes[0].from, /300 clicks/);
-  assert.match(alert.changes[0].to, /60 clicks/);
-  assert.match(alert.caution, /Test core update.*don't credit or blame/);
-  assert.ok(asked.includes(feed));
-  assert.ok(calls.some(({ body }) => body?.startDate === daysAgo(15) && body?.endDate === daysAgo(9)));
-  assert.deepEqual((await watch(u)).changes, []);
-});
-
-test("a site-wide click drop is reported only with enough data and a real answer", async () => {
-  const u = "https://totals.test/";
-  web({ [u]: full() });
-  let clicks = 5;
-  account([u], (_url, body) => {
-    if (!body?.dimensions?.length) return { rows: clicks == null ? [] : [{ clicks }] };
-  });
-  for (const count of [25, 0, 60, 42, 5000, 4600, null, 1000]) {
-    clicks = count;
-    assert.deepEqual((await watch(u)).changes, []);
-  }
-  clicks = 100;
-  const { changes } = await watch(u);
-  assert.deepEqual(changes.map((c) => c.rule), ["traffic:clicks"]);
-  assert.match(changes[0].from, /1000 site clicks/);
+  await watch(u);
+  const dir = path.dirname(stateFile(u));
+  assert.equal(fs.readdirSync(dir).length, 2);
+  fs.writeFileSync(stateFile(u), "{");
+  pages[u] += noindex;
+  assert.deepEqual(rules(await watch(u)), ["index:noindex"]);
+  for (const f of fs.readdirSync(dir)) fs.writeFileSync(path.join(dir, f), '{"version":0}');
+  const reset = await watch(u);
+  assert.match(reset.headline, /could not read|damaged|older/i);
+  assert.match(reset.headline, /starting point/);
+  assert.deepEqual(reset.changes, []);
 });

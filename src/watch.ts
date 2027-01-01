@@ -1,213 +1,252 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { z } from "zod";
 import { hasToken } from "./auth.js";
-import { alone } from "./cache.js";
-import { reportWindows, type Window } from "./clientreport.js";
+import { alone, readSiteJson } from "./cache.js";
 import { siteDir } from "./config.js";
 import { inspectUrl } from "./coverage.js";
-import { watchCrawl, type CrawlRecord } from "./crawl.js";
-import { place } from "./crawlcompare.js";
-import { allSearchRows, latestFinalDay, runSearchAnalytics } from "./gsc.js";
-import { updateCaveat, type UpdateCaveat } from "./ranking.js";
-import { pageRuleChanges } from "./siteaudit.js";
-import { boundaryFor, normKey, siteName } from "./util/web.js";
+import { isGone, watchCrawl, type CrawlRecord } from "./crawl.js";
+import { updateCaveat } from "./ranking.js";
+import { siteName } from "./util/web.js";
+import { pageKey, weekSchema, watchClicks } from "./watchclicks.js";
 
-const KEEP = 8;
-const PRIORITY = [
-  "index:dropped", "status:5xx", "status:error", "redirect:loop", "status:4xx", "html:unreadable",
-  "index:noindex", "robots:blocked", "traffic:clicks", "redirect:away",
-];
+// Worst first. Several failures can be different answers to the same question about a page.
+const problems = {
+  "robots:unavailable": ["file", "Robots file unavailable", "Make robots.txt accessible to search engines."],
+  "status:5xx": ["reachable", "Server errors", "Check the server logs and restore the affected pages."],
+  "redirect:loop": ["reachable", "Redirect loops", "Point the redirect straight at a working page."],
+  "status:4xx": ["reachable", "Broken pages", "Restore the page or update links to its replacement."],
+  "html:unreadable": ["reachable", "Unreadable pages", "Check that the server returns readable HTML."],
+  "robots:blocked": ["robots", "Blocked by robots.txt", "Remove the matching Disallow rule if this page should be crawled."],
+  "index:noindex": ["noindex", "Noindex added", "Remove noindex if this page should appear in search."],
+  "redirect:away": ["redirect", "Pages redirected", "Check the destination and undo any unintended move."],
+  "index:dropped": ["indexed", "Dropped out of Google", "Check the indexing reason and canonical in Search Console."],
+  "traffic:site": ["clicks", "Site clicks down", "Compare queries and impressions in Search Console."],
+  "traffic:clicks": ["clicks", "Page clicks down", "Check which queries lost clicks in Search Console."],
+} as const;
+type Rule = keyof typeof problems;
+const priority = Object.keys(problems) as Rule[];
+const date = z.iso.date();
+const answer = z.object({ date, bad: z.boolean() });
+const schema = z.object({
+  version: z.literal(1),
+  pages: z.record(z.string(), z.object({ url: z.url(), answers: z.record(z.string(), answer), gone: date.optional() })),
+  weeks: z.array(weekSchema).max(8),
+  robots: z.array(z.string()),
+  open: z.record(z.string(), z.object({ date, url: z.string(), rule: z.enum(priority), reference: z.number().optional() })),
+});
+type State = z.infer<typeof schema>;
+type Example = { url: string; from: string; to: string };
 
-interface WatchRun {
-  crawl: Awaited<ReturnType<typeof watchCrawl>>;
-  indexed: Record<string, boolean>;
-  traffic?: Window & { clicks: Record<string, number> };
-}
-
-interface Change {
-  url: string;
-  rule: string;
-  from: string;
-  to: string;
-  whatToDo: string;
-}
-
-export interface WatchReport extends UpdateCaveat {
-  siteUrl: string;
-  headline: string;
-  sample: boolean;
-  changes: Change[];
-  recovered?: string;
-}
-
-/** Inspect the pages we just visited. The quota is shared with refresh_coverage, the answers are private to watch. */
-async function indexing(siteUrl: string, urls: string[]) {
-  const indexed: Record<string, boolean> = {};
-  const batchSize = 8; // stay below 600 inspection requests a minute
-  for (let i = 0; i < urls.length; i += batchSize) {
-    const batch = urls.slice(i, i + batchSize);
-    const start = Date.now();
-    const results = await Promise.all(batch.map((url) => inspectUrl(siteUrl, url).catch(() => null)));
-    if (results.every((r) => !r)) break;
-    for (const [j, result] of results.entries()) {
-      const verdict = result?.indexStatusResult?.verdict;
-      if (verdict === "PASS" || verdict === "FAIL" || verdict === "NEUTRAL") indexed[batch[j]] = verdict === "PASS";
-    }
-    if (i + batchSize < urls.length) await sleep(Math.max(0, 1000 - (Date.now() - start)));
-  }
-  return indexed;
-}
-
-/** Keep a full week of final numbers. A missing row is not evidence of zero clicks. */
-async function traffic(siteUrl: string) {
-  const { window } = reportWindows({ days: 7 }, await latestFinalDay(siteUrl));
-  const [total, pages] = await Promise.all([
-    runSearchAnalytics({ siteUrl, ...window, rowLimit: 1 }),
-    allSearchRows({ siteUrl, ...window, dimensions: ["page"] }),
-  ]);
-  const clicks: Record<string, number> = {};
-  const inSite = boundaryFor(siteUrl);
-  for (const row of pages) {
-    const url = row.keys?.[0];
-    if (url && inSite(url) && row.clicks != null) clicks[url] = row.clicks;
-  }
-  const sum = total.rows?.[0]?.clicks;
-  if (sum != null) clicks.total = sum;
-  return { ...window, clicks };
-}
-
-function status(r: CrawlRecord) {
-  if (r.redirectLoop) return "redirect loop";
-  if (!r.status) return "no response after two attempts";
-  if (r.redirectChain.length) {
-    const end = r.error ? " (no response)" : (r.finalStatus ?? 0) >= 400 ? ` (HTTP ${r.finalStatus})` : "";
-    return `HTTP ${r.status} redirect to ${r.finalUrl}${end}`;
-  }
-  if (r.error) return "unreadable HTML";
-  return `HTTP ${r.status}`;
-}
-
-const moved = (r: CrawlRecord) => r.redirectChain.length > 0 && !r.redirectLoop && place(normKey(r.url)) !== place(normKey(r.finalUrl));
-const allowed = ({ crawl }: WatchRun, url: string) => crawl.records[url]?.status === 200 && !crawl.unknownRobots.includes(new URL(url).origin);
-
-function compare(siteUrl: string, before: WatchRun, after: WatchRun) {
-  const changes: Change[] = [];
-  const fixed: { url: string; reason: string }[] = [];
-  const was = before.crawl.records;
-  const now = after.crawl.records;
-  for (const c of pageRuleChanges(siteUrl, before.crawl, after.crawl)) {
-    const noindex = c.rule === "index:noindex";
-    if (!noindex && c.rule !== "status:error" && c.finding.severity !== "critical") continue;
-    for (const r of c.new) {
-      const prev = was[r.url];
-      const from = noindex ? "indexing allowed" : prev ? status(prev) : "no broken link";
-      const to = noindex ? "noindex" : status(r);
-      const whatToDo = noindex ? "Remove noindex if this page should appear in search." : c.finding.whatToDo;
-      changes.push({ url: r.url, rule: c.rule, from, to, whatToDo });
-    }
-    for (const { url } of c.fixed) {
-      if (now[url]?.status === 200 && !now[url].error) fixed.push({ url, reason: noindex ? "noindex removed" : "reachable again" });
-    }
-  }
-
-  for (const url of after.crawl.blocked) {
-    if (allowed(before, url)) changes.push({
-      url, rule: "robots:blocked", from: "crawling allowed", to: "blocked by robots.txt",
-      whatToDo: "Remove the matching Disallow rule if this page should be crawled.",
-    });
-  }
-  for (const url of before.crawl.blocked) if (allowed(after, url)) fixed.push({ url, reason: "unblocked" });
-
-  for (const [url, indexed] of Object.entries(after.indexed)) {
-    if (before.indexed[url] === true && !indexed) changes.push({
-      url, rule: "index:dropped", from: "indexed by Google", to: "not indexed by Google",
-      whatToDo: "Inspect this URL in Search Console and check the indexing reason and canonical.",
-    });
-    if (before.indexed[url] === false && indexed) fixed.push({ url, reason: "now indexed" });
-  }
-
-  const broken = new Set(changes.filter((c) => c.rule.startsWith("status:")).map((c) => c.url));
-  for (const [url, page] of Object.entries(now)) {
-    const prev = was[url];
-    if (!prev) continue;
-    if (prev.status === 200 && moved(page) && !broken.has(url)) changes.push({
-      url, rule: "redirect:away", from: status(prev), to: status(page),
-      whatToDo: "Check the destination. Restore this page if the move was unintended.",
-    });
-    if (moved(prev) && page.status === 200) fixed.push({ url, reason: "redirect removed" });
-  }
-
-  if (before.traffic && after.traffic) {
-    for (const [key, from] of Object.entries(before.traffic.clicks)) {
-      const to = after.traffic.clicks[key];
-      // Require both a substantial fall and a gap larger than ordinary variation in two counts.
-      if (to == null || from < 50 || from - to < Math.max(0.25 * from, 3 * Math.sqrt(from + to))) continue;
-      if (key === "total" && changes.some((c) => c.rule === "traffic:clicks")) continue;
-      const unit = key === "total" ? "site clicks" : "clicks";
-      changes.push({
-        url: key === "total" ? siteUrl : key, rule: "traffic:clicks",
-        from: `${from} ${unit} in the week ending ${before.traffic.endDate}`, to: `${to} ${unit} in the week ending ${after.traffic.endDate}`,
-        whatToDo: "Compare queries and impressions in Search Console before changing the site.",
-      });
-    }
-  }
-  changes.sort((a, b) => PRIORITY.indexOf(a.rule) - PRIORITY.indexOf(b.rule));
-  if (!fixed.length) return { changes };
-  const who = fixed.length === 1 ? fixed[0].url : `${fixed.length} issues`;
-  const reasons = new Set(fixed.map((f) => f.reason));
-  return { changes, recovered: `Recovered ${who} (${[...reasons].join(", ")}).` };
-}
-
-/** Compare only with a completed watch run, never with a user's crawl or baseline. */
-export async function watchSite(siteUrl: string, maxPages = 150): Promise<WatchReport> {
+/** A failed write leaves either the current file or its last good copy. */
+function history(siteUrl: string) {
   const dir = path.join(siteDir(siteUrl), "watch");
   fs.mkdirSync(dir, { recursive: true });
-  const history = () => fs.readdirSync(dir).filter((f) => /^\d+\.json\.gz$/.test(f)).sort();
-  const files = history();
-  const last = files.at(-1);
-  const before: WatchRun | undefined = last && JSON.parse(gunzipSync(fs.readFileSync(path.join(dir, last))).toString());
-  const urls = before ? [...Object.keys(before.crawl.records), ...before.crawl.blocked] : [];
-  const crawl = await watchCrawl(siteUrl, maxPages, urls);
-  const pages = Object.values(crawl.records);
-  const answered = pages.some((r) => {
-    const code = r.finalStatus ?? r.status;
-    return code && code < 500 && code !== 429 && !(r.redirectChain.length && r.error);
+  const file = path.join(dir, "state.json");
+  const modified = () => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+  const started = modified();
+  const read = (name: string) => schema.safeParse(readSiteJson(siteUrl, "watch/" + name, null)).data;
+  const current = read("state.json");
+  const previous = current ?? read("previous.json");
+  const state: State = previous ?? { version: 1, pages: {}, weeks: [], robots: [], open: {} };
+  const warning = current ? "" : previous ? "Used the previous saved state. "
+    : fs.readdirSync(dir).length ? "Could not read the saved state. " : "";
+  const save = () => alone(siteUrl, "watch", () => {
+    if (started !== modified()) throw new Error("Another watch finished meanwhile. Run watch again.");
+    fs.writeFileSync(file + ".tmp", JSON.stringify(state));
+    if (current) fs.renameSync(file, path.join(dir, "previous.json"));
+    fs.renameSync(file + ".tmp", file);
   });
-  if (!answered && (pages.length || !crawl.blocked.length)) {
-    throw new Error(`${siteName(siteUrl)}: the site did not answer after two attempts. Check the server and try again. No watch run saved.`);
+  return { state, first: !previous, warning, save };
+}
+
+// Space starts across concurrent watches. A slow URL holds one worker, never the whole batch.
+let nextInspection = 0;
+async function indexing(siteUrl: string, urls: string[]) {
+  const results = new Map<string, boolean>();
+  let next = 0;
+  const worker = async () => {
+    while (next < Math.min(500, urls.length)) {
+      const url = urls[next++];
+      const now = Date.now();
+      const at = Math.max(now, nextInspection);
+      nextInspection = at + 101;
+      if (at > now) await sleep(at - now);
+      const verdict = (await inspectUrl(siteUrl, url).catch(() => null))?.indexStatusResult?.verdict;
+      if (verdict === "PASS" || verdict === "FAIL" || verdict === "NEUTRAL") results.set(url, verdict === "PASS");
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(64, urls.length) }, worker));
+  return results;
+}
+
+export async function watchSite(siteUrl: string, maxPages = 150) {
+  const { state, first, warning, save } = history(siteUrl);
+  const today = new Date().toISOString().slice(0, 10);
+  for (const [id, p] of Object.entries(state.pages)) {
+    if (p.gone && Date.parse(today) - Date.parse(p.gone) > 28 * 86400000) {
+      delete state.pages[id];
+      delete state.open[id];
+    }
   }
-  const after: WatchRun = { crawl, indexed: {} };
-  if (hasToken()) {
-    [after.indexed, after.traffic] = await Promise.all([
-      indexing(siteUrl, [...Object.keys(crawl.records), ...crawl.blocked].slice(0, maxPages)),
-      traffic(siteUrl).catch(() => undefined),
-    ]);
-  }
-  const result = before ? compare(siteUrl, before, after) : { changes: [] };
-  const { changes } = result;
-  const sample = !crawl.done || before?.crawl.done === false;
-  const name = siteName(siteUrl);
-  const headline = !before ? `Saved a starting point for ${name}.`
-    : changes.length ? `${changes.length} new issue${changes.length === 1 ? "" : "s"} on ${name}.` : `No new issues for ${name}.`;
-  const report: WatchReport = { siteUrl, headline: headline + (sample ? " Sample only." : ""), sample, ...result };
-  const clicks = changes.some((c) => c.rule === "traffic:clicks");
-  const dropped = changes.some((c) => c.rule === "index:dropped");
-  if (before && (clicks || dropped)) {
-    const start = clicks ? before.traffic!.startDate : before.crawl.crawledAt!.slice(0, 10);
-    const end = dropped ? crawl.crawledAt!.slice(0, 10) : after.traffic!.endDate;
-    Object.assign(report, await updateCaveat(start, end));
+  const crawl = await watchCrawl(siteUrl, maxPages, Object.values(state.pages).map((p) => p.url));
+  const read = (r: CrawlRecord) => !r.error && (r.finalStatus ?? r.status) === 200;
+  if (!crawl.records.some(read)) {
+    const reason = crawl.records.length ? "Check the server and try again." : "Check the rules in robots.txt.";
+    throw new Error(`Could not read any page of ${siteName(siteUrl)}. ${reason} No watch state saved.`);
   }
 
-  const bytes = gzipSync(JSON.stringify(after));
-  alone(siteUrl, "watch", () => {
-    if (history().at(-1) !== last) throw new Error("Another watch finished meanwhile. Run watch again.");
-    const at = Math.max(Date.now(), parseInt(last ?? "0", 10) + 1);
-    const file = path.join(dir, `${at}.json.gz`);
-    fs.writeFileSync(file + ".tmp", bytes);
-    fs.renameSync(file + ".tmp", file);
-    for (const old of [...files, path.basename(file)].slice(0, -KEEP)) fs.unlinkSync(path.join(dir, old));
+  const added = new Map<string, Example>();
+  const recovered = new Map<string, string>();
+  const missing = new Set<string>();
+  const report = (id: string, rule: Rule, bad: boolean, wasGood: boolean, example: Example, reference?: number) => {
+    const open = state.open[id];
+    if (!bad) {
+      if (open && problems[open.rule][0] === problems[rule][0]) {
+        recovered.set(id, open.url);
+        delete state.open[id];
+      }
+      return;
+    }
+    if (!wasGood || (open && priority.indexOf(open.rule) <= priority.indexOf(rule))) return;
+    recovered.delete(id);
+    state.open[id] = { rule, date: today, url: example.url, reference };
+    added.set(id, example);
+  };
+  const observe = (url: string, rule: Rule, bad: boolean, from = "", to = "") => {
+    const id = pageKey(url);
+    const page = state.pages[id] ??= { url, answers: {} };
+    const check = problems[rule][0];
+    report(id, rule, bad, page.answers[check]?.bad === false, { url, from, to });
+    page.answers[check] = { date: today, bad };
+  };
+
+  const origins = new Set([...crawl.records.map((r) => r.url), ...crawl.blocked].map((url) => new URL(url).origin));
+  const failed = [];
+  for (const origin of origins) {
+    const url = origin + "/robots.txt";
+    const unavailable = !!crawl.robots[origin]?.unknown;
+    if (unavailable) {
+      failed.push(origin);
+      missing.add(url);
+    }
+    report(url, "robots:unavailable", unavailable, state.robots.includes(origin), { url, from: "one failed check", to: "unavailable twice" });
+  }
+  state.robots = failed;
+
+  const pages = new Map<string, CrawlRecord>();
+  for (const r of crawl.records) {
+    const id = pageKey(r.url);
+    const other = pages.get(id);
+    if (!other || (r.status === 200 && other.status !== 200) || (r.status === 200 && r.url === state.pages[id]?.url)) pages.set(id, r);
+  }
+  for (const url of crawl.blocked) {
+    const id = pageKey(url);
+    const source = pages.get(id);
+    if (source && source.finalUrl !== url) continue;
+    pages.delete(id);
+    observe(url, "robots:blocked", true, "crawling allowed", "blocked");
+  }
+  const inspect = [];
+  const moved = new Set<string>();
+  for (const [id, r] of pages) {
+    const { url } = r;
+    const page = state.pages[id] ??= { url, answers: {} };
+    const code = r.finalStatus ?? r.status;
+    if (!crawl.robots[new URL(url).origin]?.unknown) observe(url, "robots:blocked", false);
+    if (!code || [401, 403, 429].includes(code) || (r.error && r.redirectChain.length)) {
+      missing.add(code && !r.error ? `pages refusing access (${code})` : "pages that did not answer");
+      continue;
+    }
+    if (url !== page.url) moved.add(id);
+    page.url = url;
+    if (r.redirectLoop) {
+      observe(url, "redirect:loop", true, "reachable", "redirect loop");
+      continue;
+    }
+    if (code >= 400) {
+      const why = code >= 500 ? "server error" : isGone(code) ? "page not found" : "page error";
+      const end = r.redirectChain.length ? `redirect to ${r.finalUrl}, ` : "";
+      observe(url, code >= 500 ? "status:5xx" : "status:4xx", true, "reachable", `${end}${why} (${code})`);
+      if (isGone(code)) page.gone ??= today;
+      continue;
+    }
+    if (r.error) {
+      observe(url, "html:unreadable", true, "readable", "unreadable HTML");
+      continue;
+    }
+    if (read(r)) {
+      delete page.gone;
+      observe(url, "status:4xx", false);
+    }
+    const destination = pageKey(r.finalUrl);
+    observe(url, "redirect:away", id !== destination, "direct page", `redirects to ${r.finalUrl}`);
+    if (id !== destination) moved.add(destination);
+    if (id !== destination || !read(r)) continue;
+    if (!r.noindex && r.metaDescription === undefined && r.contentType?.includes("text/html")) {
+      missing.add("indexing instructions on empty pages");
+      continue;
+    }
+    observe(r.finalUrl, "index:noindex", r.noindex, "indexing allowed", "noindex");
+    if (r.status === 200 && !r.noindex) inspect.push(url);
+  }
+
+  let seasonal = false;
+  let expired = false;
+  let since: string | undefined;
+  if (hasToken()) {
+    const [results, traffic] = await Promise.all([
+      indexing(siteUrl, inspect),
+      watchClicks(siteUrl, state.weeks, state.open).catch((e) => {
+        expired = String(e).includes("invalid_grant");
+        return null;
+      }),
+    ]);
+    if (traffic === null && !results.size && inspect.length) missing.add("Google clicks and indexing");
+    else {
+      if (traffic === null) missing.add("Google clicks");
+      if (results.size < inspect.length) missing.add(`Google indexing (${inspect.length - results.size} pages)`);
+    }
+    for (const [url, indexed] of results) {
+      const id = pageKey(url);
+      const last = state.pages[id].answers.indexed;
+      if (!indexed && moved.has(id)) delete state.pages[id].answers.indexed;
+      observe(url, "index:dropped", !indexed, "indexed by Google", "no longer indexed");
+      if (added.has(id) && last && (!since || last.date < since)) since = last.date;
+    }
+    if (traffic) {
+      seasonal = traffic.seasonal;
+      if (traffic.missingYear) missing.add("the same week last year");
+      for (const row of traffic.rows) {
+        if (row.bad && (moved.has(row.id) || Object.values(state.pages[row.id]?.answers ?? {}).some((a) => a.bad))) continue;
+        report(row.id, row.id === "site" ? "traffic:site" : "traffic:clicks", row.bad, true, row, row.reference);
+        if (row.bad && added.has(row.id) && (!since || traffic.start < since)) since = traffic.start;
+      }
+    }
+  } else missing.add("Google clicks and indexing");
+
+  const changes = priority.flatMap((rule) => {
+    const group = [...added].filter(([id]) => state.open[id].rule === rule);
+    if (!group.length) return [];
+    const [, title, whatToDo] = problems[rule];
+    const pages = group.slice(0, 5).map(([, { url, from, to }]) => ({ url, from, to }));
+    return [{ rule, title, whatToDo, count: group.length, pages }];
   });
-  return report;
+  const earlier = Object.entries(state.open).filter(([id]) => !added.has(id)).map(([, issue]) => issue);
+  const name = siteName(siteUrl);
+  const headline = first ? `Saved a starting point for ${name}. Problems already there are not listed. Run an audit to see them.`
+    : added.size ? `${added.size} new issue${added.size === 1 ? "" : "s"} on ${name}.` : `No new issues for ${name}.`;
+  const count = crawl.records.length;
+  const sample = crawl.done ? "" : ` Checked ${count} page${count === 1 ? "" : "s"}. This site has more.`;
+  const result = {
+    siteUrl, headline: warning + headline + sample, changes,
+    stillOpen: earlier.length ? `Still open since ${earlier.map((s) => s.date).sort()[0]}: ${earlier.length} (${[...new Set(earlier.map((s) => problems[s.rule][1]))].join(", ")}).` : undefined,
+    recovered: recovered.size ? `Recovered ${recovered.size}: ${[...recovered.values()].slice(0, 5).join(", ")}.` : undefined,
+    seasonal: seasonal ? "Clicks are about the same as last year." : undefined,
+    notChecked: missing.size ? `Not checked this time: ${[...missing].join(", ")}.${expired ? " Sign in again." : ""}` : undefined,
+    ...(since && await updateCaveat(since, today)),
+  };
+  save();
+  return result;
 }

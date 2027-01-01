@@ -185,8 +185,12 @@ async function watchCmd(args: string[]): Promise<void> {
   console.error(`Checking ${siteUrl}...`);
   try {
     const result = await watchSite(siteUrl, maxPages);
-    const lines = result.changes.map((c) => `${c.url}: ${c.from} -> ${c.to}. ${c.whatToDo}`);
-    console.log(json ? JSON.stringify(result, null, 2) : [result.headline, ...lines, result.caution, result.recovered].filter(Boolean).join("\n"));
+    const lines = result.changes.flatMap((c) => [
+      `${c.title} (${c.count}). ${c.whatToDo}`,
+      ...c.pages.map((p) => `  ${p.url}: ${p.from} -> ${p.to}`),
+    ]);
+    console.log(json ? JSON.stringify(result, null, 2) :
+      [result.headline, ...lines, result.stillOpen, result.recovered, result.seasonal, result.caution, result.notChecked].filter(Boolean).join("\n"));
     process.exitCode = result.changes.length ? 2 : 0;
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
