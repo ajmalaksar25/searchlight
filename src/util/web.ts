@@ -157,7 +157,7 @@ const localTime = z.iso.datetime({ local: true });
 /** A sitemap timestamp needs a time zone. Pages sometimes give local time only. */
 export function modificationDay(value: unknown, sitemap = false): string | undefined {
   if (typeof value !== "string") return;
-  const text = value.trim();
+  const text = value.trim().replace(/(T\d\d:\d\d)(?=Z|[+-]|$)/, "$1:00");
   if (day.safeParse(text).success) return text;
   if (timestamp.safeParse(text).success) return new Date(text).toJSON()?.slice(0, 10);
   if (!sitemap && localTime.safeParse(text).success) return text.slice(0, 10);

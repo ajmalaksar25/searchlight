@@ -89,18 +89,19 @@ export const register: ToolModule = (server, ctx) => {
   server.registerTool(
     "fading_pages",
     {
-      title: "Find older pages losing clicks and check sitemap dates",
+      title: "Find pages losing clicks and check sitemap dates",
       description:
-        "Run crawl_site first. Check sitemap lastmod dates even when signed out. With Search Console, find older pages " +
-        "losing clicks over 90 days, see which searches fell and what to review. Compares with last year when available.",
+        "Run crawl_site first. Check sitemap lastmod dates even when signed out. With Search Console, find pages " +
+        "losing clicks over 90 days, their last stated edits, which searches fell and what to review. Compares with last year when available.",
       inputSchema: {
         siteUrl: siteUrlOptional,
-        limit: z.number().int().min(1).max(20).optional().describe("Pages to explain by clicks lost, with unknown dates last. Default 10."),
+        limit: z.number().int().min(1).max(20).optional().describe("Pages to explain by clicks lost. Default 10."),
+        offset: z.number().int().min(0).optional().describe("Use nextOffset to see more pages."),
       },
     },
-    async ({ siteUrl, limit }) => {
+    async ({ siteUrl, limit, offset }) => {
       try {
-        return ok(await fadingPages(ctx.resolveSite(siteUrl).siteUrl, limit));
+        return ok(await fadingPages(ctx.resolveSite(siteUrl).siteUrl, limit, offset));
       } catch (e) {
         return fail(e);
       }

@@ -106,7 +106,7 @@ export function hidesFromAi(p: { metaRobots: string | null; xRobotsTag: string |
 /** Parsed on-page signals shared by auditPage and the site crawler. */
 export interface PageSignals {
   title: string | null;
-  modified?: { date: string; source: string } | null; // null when the page disagrees with itself
+  modified?: { date: string; source: string };
   titleLength: number;
   metaDescription: string | null;
   metaDescriptionLength: number;
@@ -206,6 +206,7 @@ export function analyzeHtml(
 
   const jsonLdTypes: string[] = [];
   const modified = new Map<string, string>();
+  let published = modificationDay($('meta[property="article:published_time" i], meta[itemprop="datePublished" i]').attr("content"));
   const today = new Date().toISOString().slice(0, 10);
   const remember = (value: unknown, source: string) => {
     const date = modificationDay(value);
@@ -229,6 +230,7 @@ export function analyzeHtml(
       jsonLdTypes.push(...types);
       const elsewhere = typeof node.url === "string" && normKey(node.url, opts.url) !== normKey(opts.url);
       if (!elsewhere && (!types.length || types.some((ty) => /(Article|Posting|Page|Product|Recipe|HowTo)$/i.test(ty)))) {
+        published ??= modificationDay(node.datePublished);
         remember(node.dateModified, "dateModified");
       }
       for (const ty of types) {
@@ -241,20 +243,29 @@ export function analyzeHtml(
 
   $('meta[property="article:modified_time" i], meta[name="article:modified_time" i]').each((_, el) => remember($(el).attr("content"), "article:modified_time"));
   $('meta[itemprop="dateModified" i]').each((_, el) => remember($(el).attr("content"), "dateModified"));
-  $("time").each((_, el) => {
+  if (!modified.size) $("time").slice(0, 32).each((_, el) => {
     const time = $(el);
-    if (time.is('[itemprop="dateModified" i]')) return remember(time.attr("datetime") ?? time.text(), "dateModified");
     const text = time.text().trim();
-    if (!text || time.closest("[hidden], [aria-hidden=true], template, noscript").length) return;
-    if (time.parents().addBack().is((_, node) => /display\s*:\s*none|visibility\s*:\s*hidden/i.test($(node).attr("style") ?? ""))) return;
-    // A publication date or the day of an event says nothing about edits.
+    const prop = time.attr("itemprop")?.toLowerCase();
     const label = el.previousSibling ? $(el.previousSibling).text().slice(-40) : "";
-    const updated = /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i;
     const inline = text.match(/^(?:last\s+)?(?:updated|modified|revised)\b(?:\s+on)?[\s:]*(.*)$/i);
-    if (time.is(".updated") || updated.test(label) || inline) {
-      remember(time.attr("datetime") ?? inline?.[1] ?? text, "time");
+    const labelled = text && (inline || time.hasClass("updated") || /\b(updated|modified|revised)\b(?:\s+on)?[\s:]*$/i.test(label));
+    if (!labelled && prop !== "datemodified" && prop !== "datepublished") return;
+    let article = false;
+    for (let node = el; node; ) {
+      const a = node.attribs;
+      if (node.name === "article" && article) return;
+      article ||= node.name === "article";
+      if (/^(aside|nav|template|noscript)$/.test(node.name) || "hidden" in a || a["aria-hidden"] === "true" ||
+          /comment|related/i.test([a.id, a.class, a.itemprop].join(" ")) || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style)) return;
+      if (node.parent?.type !== "tag") break;
+      node = node.parent;
     }
+    const value = time.attr("datetime") ?? inline?.[1] ?? text;
+    if (prop === "datepublished") published ??= modificationDay(value);
+    else remember(value, prop === "datemodified" ? "dateModified" : "time");
   });
+  if (published) for (const d of modified.keys()) if (d < published) modified.delete(d);
   const [date] = modified.keys();
 
   let base = opts.url;
@@ -317,7 +328,7 @@ export function analyzeHtml(
 
   return {
     title,
-    ...(modified.size && { modified: modified.size === 1 ? { date, source: modified.get(date)! } : null }),
+    ...(modified.size === 1 && { modified: { date, source: modified.get(date)! } }),
     titleLength: title?.length ?? 0,
     metaDescription,
     metaDescriptionLength: metaDescription?.length ?? 0,
