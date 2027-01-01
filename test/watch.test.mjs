@@ -378,7 +378,7 @@ test("a working www address does not hide that the other one leads away", async 
 });
 
 test("a move to a sister subdomain is not another site, unless other people own the sisters", async () => {
-  for (const [from, to, alert] of [["shop.family.test", "docs.family.test", false], ["shop.family.test", "family.test", false], ["mine.github.io", "theirs.github.io", true], ["mine.co.uk", "theirs.co.uk", true]]) {
+  for (const [from, to, alert] of [["shop.family.test", "docs.family.test", false], ["shop.family.test", "family.test", false], ["mine.github.io", "theirs.github.io", true], ["mine.co.uk", "theirs.co.uk", true], ["mine.substack.com", "theirs.substack.com", true], ["mine.azurewebsites.net", "theirs.azurewebsites.net", true]]) {
     const u = `https://${from}/`;
     const pages = { [u]: full(link("x")), [u + "x"]: full() };
     web(pages);
@@ -386,6 +386,39 @@ test("a move to a sister subdomain is not another site, unless other people own 
     pages[u + "x"] = redirect(`https://${to}/x`);
     assert.deepEqual(rules(await watch(u)), alert ? ["redirect:offsite"] : [], from + " to " + to);
   }
+});
+
+test("an address that stops answering is not solved, and says it was not checked", async () => {
+  const site = "sc-domain:silent.test";
+  const bare = "https://silent.test/", www = "https://www.silent.test/";
+  const pages = { [bare]: full(`<a href="${www}">www</a>`), [www]: full(`<a href="${bare}">home</a>`) };
+  web(pages);
+  await watch(site);
+  pages[bare] = redirect("https://off.test/");
+  assert.deepEqual(rules(await watch(site)), ["redirect:variant"]);
+  pages[bare] = { fails: true };
+  const r = await watch(site);
+  assert.equal(r.recovered, undefined);
+  assert.match(r.stillOpen, /another site/);
+  assert.match(r.notChecked, /https:\/\/silent\.test\/ \(no answer\)/);
+  pages[bare] = full(`<a href="${www}">www</a>`);
+  assert.match((await watch(site)).recovered, /another site/);
+});
+
+test("a page that broke after it was sent home does not count as sent home", async () => {
+  const u = "https://left-home.test/";
+  const pages = { [u]: full(["a", "b", "c", "d"].map(link).join("")), ...Object.fromEntries(["a", "b", "c", "d"].map((n) => [u + n, full()])) };
+  web(pages);
+  await watch(u);
+  pages[u + "a"] = redirect("/");
+  assert.deepEqual((await watch(u)).changes, []);
+  pages[u + "a"] = { status: 404 };
+  pages[u + "b"] = redirect("/");
+  assert.deepEqual(rules(await watch(u)), ["status:4xx"]);
+  pages[u + "c"] = redirect("/");
+  assert.deepEqual((await watch(u)).changes, []);
+  pages[u + "d"] = redirect("/");
+  assert.equal((await watch(u)).changes[0].count, 3);
 });
 
 test("pages sent home add up when each is read in a different week", async (t) => {

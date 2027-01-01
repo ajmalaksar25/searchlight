@@ -309,7 +309,8 @@ async function compare(siteUrl: string, crawl: Crawl, dates: Map<string, Stamp[]
   const byUrl = (rows: AnalyticsRow[] = []) => new Map(rows.map((r) => [r.keys?.[0], r.clicks ?? 0]));
   const [nowBy, priorBy, yearBy] = [now.rows, prior.rows, year?.rows].map(byUrl);
   const lost = (url: string) => Math.max(priorBy.get(url) ?? 0, yearBy.get(url) ?? 0) - (nowBy.get(url) ?? 0);
-  const change = (url: string) => Math.abs(lost(url));
+  // Against each period on its own: a gain on last year must not disappear behind a steady last quarter.
+  const change = (url: string) => Math.max(...[priorBy, ...(year ? [yearBy] : [])].map((before) => Math.abs((before.get(url) ?? 0) - (nowBy.get(url) ?? 0))));
   const absent = [...new Set([...priorBy.keys(), ...yearBy.keys(), ...nowBy.keys()])]
     .filter((url): url is string => !!url && !crawl.records[url] && (lost(url) >= WORTH_A_LOOK || (change(url) >= WORTH_A_LOOK && result.unread(url))))
     .sort((a, b) => change(b) - change(a));

@@ -722,6 +722,14 @@ test("a second spelling that was not crawled is read before its clicks are added
   assert.deepEqual((await report()).search.pages.map((p) => [p.page, p.clicksLost]), [[root + "store/", 500]]);
 });
 
+test("a gain on last year on the second spelling is seen, even when the last quarter was steady", async () => {
+  const own = (path) => `<link rel="canonical" href="${root + path}">`;
+  await garden({ "store/": own("store/") });
+  web({ [root]: "home", [root + "store/"]: own("store/"), [root + "store"]: own("store") });
+  traffic([row("store/", 20), row("store", 400)], [row("store/", 20), row("store", 400)], { year: [row("store/", 400), row("store", 20)] });
+  assert.deepEqual((await report()).search.pages.map((p) => [p.page, p.clicksLost]), [[root + "store/", 380]]);
+});
+
 test("the sum of the other pages uses one period", async () => {
   await garden({ a: "a", b: "b" });
   traffic([row("a", 200), row("b", 1000)], [row("a", 1000), row("b", 910)], { year: [row("a", 1000)] });

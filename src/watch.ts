@@ -142,7 +142,7 @@ function inTurn(ids: string[], open: Set<string>, places: number, last: (id: str
 }
 
 // Names under these belong to different owners: country endings such as co.uk, and website hosts.
-const SHARED = /^(com?|net|org|gov|edu|ac)\.[a-z]{2}$|^(vercel|netlify|web|lovable|fly|onrender)\.(app|dev|com)$|^(github|webflow|gitlab)\.io$|^(pages|workers)\.dev$|^(myshopify|wordpress|blogspot|wixsite|squarespace|weebly|herokuapp)\.com$/;
+const SHARED = /^(com?|net|org|gov|edu|ac)\.[a-z]{2}$|^(vercel|netlify|web|lovable|fly|onrender|replit|framer|streamlit|up\.railway)\.(app|dev|com)$|^(github|webflow|gitlab|ghost|gitbook|readthedocs|bubbleapps)\.io$|^(pages|workers|hashnode)\.dev$|^(myshopify|wordpress|blogspot|wixsite|squarespace|weebly|herokuapp|substack|medium|tumblr|firebaseapp|mystrikingly)\.com$|^(azurewebsites|cloudfront)\.net$|^(notion\.site|framer\.website|carrd\.co|neocities\.org)$/;
 
 /** The other site a page now leads to. Subdomains of the same site are not one. */
 function otherSite(r: CrawlRecord) {
@@ -211,6 +211,7 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
     if (bad && firstRead && !newlyFound && !first) unknownBefore.add(id);
     if (notify) report(id, rule, bad, last?.bad === false || newlyFound, { url, from: newlyFound ? "first seen" : from, to });
     page.answers[check] = { date: today, bad };
+    if (bad && rule !== "redirect:away") delete page.answers.home; // it no longer leads to the home page
   };
 
   const origins = new Set([...crawl.records.map((r) => r.url), ...crawl.blocked].map((url) => new URL(url).origin));
@@ -231,14 +232,11 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   const moved = new Set<string>();
   const home = new Set<string>();
   const destinations = new Set<string>();
-  const strays = new Map<string, CrawlRecord | undefined>(); // with and without www: one can work while the other was taken over
+  const twins = new Map<string, CrawlRecord[]>(); // with and without www: one can work while the other was taken over
   for (const r of crawl.records) {
     const id = pageKey(r.url);
     const other = pages.get(id);
-    if (other) {
-      const stray = [r, other].find((one) => otherSite(one));
-      strays.set(id, stray && [r, other].some(read) ? stray : strays.get(id));
-    }
+    twins.set(id, [...twins.get(id) ?? [], r]);
     if (!other || (r.status === 200 && (other.status !== 200 || r.url === state.pages[id]?.url))) pages.set(id, r);
     if (!r.redirectChain.length) continue;
     const target = pageKey(r.finalUrl);
@@ -324,9 +322,13 @@ export async function watchSite(siteUrl: string, maxPages = 150) {
   // One page sent home is usually a choice. Three are reported together, also when they happened or were read weeks apart.
   const sentHome = Object.values(state.pages).filter((p) => p.answers.home && p.answers.redirect?.bad === false);
   if (sentHome.length >= 3) for (const { url } of sentHome) observe(url, "redirect:away", true, "direct page", "redirects to the home page");
-  for (const [id, stray] of strays) {
-    if (pages.get(id)?.status !== 200) continue; // reported as the page itself
-    observe(stray?.url ?? pages.get(id)!.url, "redirect:variant", !!stray, "this site", stray ? `redirects to ${otherSite(stray)}` : "");
+  for (const [id, records] of twins) {
+    if (records.length < 2 || pages.get(id)?.status !== 200) continue; // one address, or reported as the page itself
+    const stray = records.find((r) => otherSite(r));
+    const silent = records.find((r) => !read(r));
+    if (stray) observe(stray.url, "redirect:variant", true, "this site", `redirects to ${otherSite(stray)}`);
+    else if (!silent) observe(pages.get(id)!.url, "redirect:variant", false);
+    else if (state.pages[id]?.answers.variant) unchecked.push(`${silent.url} (${(silent.finalStatus ?? silent.status) || "no answer"})`);
   }
   if (unchecked.length) missing.add(examples(unchecked));
 
