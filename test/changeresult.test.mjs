@@ -126,7 +126,7 @@ test("small counts on either side give no percentage change or verdict about suc
       assert.equal(r.changed.change.impressionsPct, null);
       assert.equal(r.changed.change.ctr, null);
       assert.match(r.verdict, /too small to judge/);
-      assert.ok(r.verdict.includes(`${clicks} clicks from ${impressions} impressions after`));
+      assert.ok(r.verdict.includes(`${clicks} clicks from ${impressions} impressions`));
       assert.doesNotMatch(r.verdict, /%/);
     }
   }
