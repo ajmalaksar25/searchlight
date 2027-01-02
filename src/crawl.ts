@@ -1,3 +1,5 @@
+import dns from "node:dns/promises";
+import { BlockList } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
@@ -26,6 +28,8 @@ const DEFAULT_MAX_PAGES = 150; // pages fetched per run (resumable)
 const CONCURRENCY = 6;
 const MAX_REDIRECT_HOPS = 8;
 const MAX_IMAGES = 300; // looked at per crawl
+const MAX_LINKS = 200; // to other sites, asked per crawl
+const MAX_LINKS_KEPT = 100; // to other sites, per page
 export const HEAVY_IMAGE_KB = 500;
 const IMAGE_HOPS = 3;
 const IMAGE_TRIES = 2; // calls that may run out of time on one image before the crawl goes on without it
@@ -53,7 +57,7 @@ export interface CrawlRecord {
   h1Count?: number;
   scriptOnly?: true; // the HTML came without the page's text
   imagesNoAlt?: string[];
-  shareImage?: string | null; // og:image
+  shareImage?: string | null; // og:image, or twitter:image
   images?: string[];
   tooLarge?: true; // over the size Google reads; only the start was parsed
   brokenShareImage?: { url: string; status: number };
@@ -69,6 +73,9 @@ export interface CrawlRecord {
   schemaDates?: SchemaDate[]; // absent in crawls from before this check
   internalLinks: string[]; // normalized, same-site (crawl boundary), deduped
   externalLinkCount: number;
+  externalLinks?: string[]; // those we can ask about; absent in crawls from before this check
+  moreLinks?: true; // it has more of them than we keep
+  deadLinks?: { url: string; status: number }[]; // status 0: no site has this name
   depth: number;
   fetchedAt: string;
   error?: string;
@@ -98,6 +105,8 @@ interface CrawlState {
   images?: ImageAnswers;
   /** How often a call ran out of time while waiting for an image. */
   imageTries?: Record<string, number>;
+  /** The links to other sites, with what each answers; null until asked. */
+  links?: LinkAnswers;
   /** What this crawl could not take in, in words, so that "complete" is not claimed for part of a site. */
   leftOut?: string[];
   /** Runs in a row that ended on the same sitemap or robots.txt without getting anywhere. */
@@ -112,6 +121,15 @@ interface ImageAnswer {
   noAnswer?: true; // asked, but it did not answer in time; otherwise a status of 0 means we may not ask
 }
 export type ImageAnswers = Record<string, ImageAnswer | null>;
+
+/** `noSite`: the name leads to no server at all. */
+type LinkAnswer = { status: number; noAnswer?: true; noSite?: true };
+export type LinkAnswers = Record<string, LinkAnswer | null>;
+const isDead = (a: LinkAnswer) => !!a.noSite || a.status === 404 || a.status === 410;
+/** Whether it is settled if a link is dead. A refusal, a server error or a link we may not open leaves it open. */
+export const linkKnown = (a?: LinkAnswer | null): boolean => !!a && (isDead(a) || (a.status >= 200 && a.status < 300));
+/** Buttons to share the page itself: a new address on every page, and nothing to check. */
+const SHARE_BUTTON = /^https:\/\/((www|m)\.)?(facebook\.com\/(sharer|share\.php|dialog)|(twitter|x)\.com\/(intent|share)|linkedin\.com\/(share|cws)|pinterest\.[a-z.]+\/pin\/create|reddit\.com\/submit|wa\.me\/|api\.whatsapp\.com\/|t\.me\/share|news\.ycombinator\.com\/submitlink|threads\.(net|com)\/intent|bsky\.app\/intent)/i;
 
 /** Whether the server's answer settles if an image loads. A refusal (401, 403, 429) may be meant for crawlers only. */
 export const loadKnown = (a?: ImageAnswer | null): boolean => !!a && (a.status === 200 || a.status === 404 || a.status === 410 || a.status >= 500);
@@ -337,7 +355,7 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, mayRe
   return { status: 0, finalUrl: current, chain, loop: false, contentType: null, xRobotsTag: null, body: "" };
 }
 
-// ---------- images ----------
+// ---------- images and links on other sites ----------
 
 /** Pictures often live on another host. Ask there too, but never on this computer or its network. */
 function publicHost(url: string): boolean {
@@ -345,6 +363,29 @@ function publicHost(url: string): boolean {
   const host = u.hostname.replace(/\.$/, "");
   // https only: a public name that points into the network then fails on its certificate.
   return u.protocol === "https:" && host.includes(".") && !/^[\d.]+$|^\[|\.(local|localhost|internal|lan|home|arpa)$/i.test(host);
+}
+
+const PRIVATE = new BlockList();
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
+
+/** Whether a name leads to this computer or its network. One that cannot be looked up cannot be asked either. */
+async function leadsInside(host: string, signal: AbortSignal): Promise<boolean> {
+  const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  const found = await Promise.race([dns.lookup(host, { all: true }).catch(() => []), stopped]);
+  return found.some(({ address, family }) => PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4"));
+}
+
+/** Whether a request failed because this very name led nowhere, and not one that a redirect on the way leads to. */
+function nameFailed(e: unknown, host: string): boolean {
+  const cause = e instanceof Error ? (e.cause as { code?: string; hostname?: string } | undefined) : undefined;
+  return cause?.code === "ENOTFOUND" && cause.hostname === host;
+}
+
+/** Whether the name servers say that there is no such name. Without a connection they say nothing, and then nobody knows. */
+async function noSuchName(host: string): Promise<boolean> {
+  const code = await new dns.Resolver({ timeout: 2000, tries: 2 }).resolve4(host).then(() => "", (e) => (e as { code?: string }).code);
+  return code === "ENOTFOUND";
 }
 
 /** What answers for an address, a few redirects on. Every address on the way must be allowed before it is asked. */
@@ -361,8 +402,8 @@ async function askFor(url: string, allowed: (u: string) => boolean | Promise<boo
   return null;
 }
 
-/** Ask about the images not looked at yet, and note on each page which are broken or heavy. */
-async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<void> {
+/** Ask about the images and the links to other sites not looked at yet, and note on each page which are broken, heavy or dead. */
+async function checkOutside(state: CrawlState, cache: CrawlCache, inSite: (u: string) => boolean, budget?: AbortSignal): Promise<void> {
   const images = (state.images ??= {});
   const tries = (state.imageTries ??= {});
   const pages = Object.values(cache);
@@ -377,16 +418,39 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
   const note = `Only the first ${MAX_IMAGES} images were checked.`;
   if (left && !state.leftOut?.includes(note)) (state.leftOut ??= []).push(note);
 
-  const mayGo = (url: string) => inSite(url) || publicHost(url);
+  const links = (state.links ??= {});
+  let more = false;
+  for (const url of pages.flatMap((r) => r.externalLinks ?? [])) {
+    if (url in links) continue;
+    if (Object.keys(links).length < MAX_LINKS) links[url] = null;
+    else more = true;
+  }
+  const pageNote = `On a page with more than ${MAX_LINKS_KEPT} links to other sites, only the first ${MAX_LINKS_KEPT} were checked.`;
+  if (pages.some((r) => r.moreLinks) && !state.leftOut?.includes(pageNote)) (state.leftOut ??= []).push(pageNote);
+  const linkNote = `Only the first ${MAX_LINKS} links to other sites were checked.`;
+  if (more && !state.leftOut?.includes(linkNote)) (state.leftOut ??= []).push(linkNote);
+
   const rules = new Map<string, Promise<void>>(); // one request for robots.txt, however many images wait for it
+  const hosts = new Map<string, Promise<boolean>>();
+  const outside = async (url: string) => {
+    if (inSite(url)) return true;
+    if (!publicHost(url)) return false;
+    const { hostname } = new URL(url);
+    if (!hosts.has(hostname)) hosts.set(hostname, leadsInside(hostname, requestSignal(budget)));
+    return !(await hosts.get(hostname));
+  };
+  /** The rules for us, or else those for everyone. No file means no rules; a server that fails to show it gets no visit. */
   const readRules = async (origin: string) => {
-    const res = await askFor(origin + "/robots.txt", mayGo, budget).catch(() => null);
-    const { text } = res?.status === 200 ? await readText(res, PAGE_LIMIT).catch(() => ({ text: "" })) : { text: "" };
-    const { disallow, allow } = parseRobots(text);
-    if (!budget?.aborted) state.robots[origin] = { disallow, allow };
+    let nobody = false; // a name without a server has no rules either, and the link itself is asked next
+    const res = await askFor(origin + "/robots.txt", outside, budget).catch((e) => { nobody = nameFailed(e, new URL(origin).hostname); return null; });
+    const text = nobody ? "" : res?.status === 200 ? await readText(res, PAGE_LIMIT).then((r) => r.text, () => null) : res && res.status < 500 && res.status !== 429 ? "" : null;
+    if (res?.status !== 200) await res?.body?.cancel();
+    const groups = parseRobotsGroups(text ?? "");
+    const mine = text === null ? { disallow: ["/"], allow: [], unknown: true as const } : groups.searchlight ?? groups["*"] ?? { disallow: [], allow: [] };
+    if (!budget?.aborted) state.robots[origin] = mine;
   };
   const allowed = async (url: string) => {
-    if (!mayGo(url)) return false;
+    if (!(await outside(url))) return false;
     const { origin } = new URL(url);
     if (!state.robots[origin]) {
       if (!rules.has(origin)) rules.set(origin, readRules(origin));
@@ -418,15 +482,30 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
     };
   };
 
-  const waiting = Object.keys(images).filter((url) => !images[url]);
-  for (let i = 0; i < waiting.length && !budget?.aborted; i += CONCURRENCY) {
-    await Promise.all(waiting.slice(i, i + CONCURRENCY).map(async (url) => {
-      const answer = await ask(url).catch((): ImageAnswer => ({ status: 0, noAnswer: true }));
-      // Cut off by the time limit: ask again next time, but one slow server must not keep the crawl from finishing.
-      if (answer.noAnswer && budget?.aborted && (tries[url] = (tries[url] ?? 0) + 1) < IMAGE_TRIES) return;
-      images[url] = answer;
-    }));
-  }
+  const askLink = async (url: string): Promise<LinkAnswer> => {
+    try {
+      const res = await askFor(url, allowed, budget);
+      await res?.body?.cancel();
+      return { status: res?.status ?? 0 };
+    } catch (e) {
+      const { hostname } = new URL(url);
+      return nameFailed(e, hostname) && (await noSuchName(hostname)) ? { status: 0, noSite: true } : { status: 0, noAnswer: true };
+    }
+  };
+
+  const askAll = async <A extends { noAnswer?: true }>(answers: Record<string, A | null>, askOne: (url: string) => Promise<A>) => {
+    const waiting = Object.keys(answers).filter((url) => !answers[url]);
+    for (let i = 0; i < waiting.length && !budget?.aborted; i += CONCURRENCY) {
+      await Promise.all(waiting.slice(i, i + CONCURRENCY).map(async (url) => {
+        const answer = await askOne(url);
+        // Cut off by the time limit: ask again next time, but one slow server must not keep the crawl from finishing.
+        if (answer.noAnswer && budget?.aborted && (tries[url] = (tries[url] ?? 0) + 1) < IMAGE_TRIES) return;
+        answers[url] = answer;
+      }));
+    }
+  };
+  await askAll(images, (url) => ask(url).catch((): ImageAnswer => ({ status: 0, noAnswer: true })));
+  await askAll(links, askLink);
 
   for (const r of pages) {
     const share = r.shareImage && images[r.shareImage];
@@ -434,6 +513,8 @@ async function checkImages(state: CrawlState, cache: CrawlCache, inSite: (u: str
     if (broken) r.brokenShareImage = { url: r.shareImage!, status: share.status };
     const heavy = (r.images ?? []).flatMap((url) => (images[url]?.status === 200 && !images[url].html && (images[url].kb ?? 0) > HEAVY_IMAGE_KB ? [{ url, kb: images[url].kb! }] : []));
     if (heavy.length) r.heavyImages = heavy;
+    const dead = (r.externalLinks ?? []).flatMap((url) => (links[url] && isDead(links[url]) ? [{ url, status: links[url].status }] : []));
+    if (dead.length) r.deadLinks = dead;
   }
 }
 
@@ -492,7 +573,8 @@ function analyze(
     if (sig.scriptOnly) rec.scriptOnly = true;
     rec.imagesNoAlt = sig.imagesNoAlt;
     rec.images = sig.imageUrls;
-    rec.shareImage = sig.openGraph.image && normalize(sig.openGraph.image, fr.finalUrl);
+    const share = sig.openGraph.image ?? sig.twitter.image;
+    rec.shareImage = share && normalize(share, fr.finalUrl);
     if (sig.platform) rec.platform = sig.platform;
     rec.canonical = sig.canonical;
     rec.metaRobots = sig.metaRobots;
@@ -504,7 +586,11 @@ function analyze(
     rec.schemaDates = sig.schemaDates;
     // Re-filter ALL links through the crawl boundary (broader than same-host for domain props).
     rec.internalLinks = sig.links.filter(inSite);
-    rec.externalLinkCount = sig.links.length - rec.internalLinks.length;
+    const outside = sig.links.filter((url) => !inSite(url));
+    rec.externalLinkCount = outside.length;
+    const toCheck = outside.filter((url) => publicHost(url) && !SHARE_BUTTON.test(url));
+    rec.externalLinks = toCheck.slice(0, MAX_LINKS_KEPT);
+    if (toCheck.length > MAX_LINKS_KEPT) rec.moreLinks = true;
   }
   return rec;
 }
@@ -532,12 +618,13 @@ export interface Crawl {
   remaining?: number;
   records: CrawlCache;
   images?: ImageAnswers; // what the servers said about the images on its pages
+  links?: LinkAnswers; // and about its links to other sites
   sitemapDates?: SitemapDates[];
 }
 
 export function latestCrawl(siteUrl: string): Crawl {
   const state = readSiteJson<CrawlState | null>(siteUrl, "crawl-state.json", null);
-  return { ...statusOf(state), records: loadCrawl(siteUrl), images: state?.images, sitemapDates: state?.sitemapDates };
+  return { ...statusOf(state), records: loadCrawl(siteUrl), images: state?.images, links: state?.links, sitemapDates: state?.sitemapDates };
 }
 
 export function loadPreviousCrawl(siteUrl: string): Crawl | null {
@@ -795,12 +882,13 @@ async function runCrawl(siteUrl: string, opts: CrawlOptions, watchUrls?: string[
   const capped = state.frontier.length > 0 && total >= CRAWL_CAP;
   if (capped) for (const item of state.frontier) delete item.dates;
   const allRead = !state.pendingSeeds?.length && !later.length && (state.frontier.length === 0 || capped);
-  if (allRead && !watchUrls) await checkImages(state, cache, inSite, budget);
-  const imagesLeft = allRead ? Object.values(state.images ?? {}).filter((answer) => !answer).length : 0;
+  if (allRead && !watchUrls) await checkOutside(state, cache, inSite, budget);
+  const unasked = (answers: ImageAnswers | LinkAnswers = {}) => (allRead ? Object.values(answers).filter((answer) => !answer).length : 0);
+  const imagesLeft = unasked(state.images), linksLeft = unasked(state.links);
   const silent = allRead ? Object.values(state.images ?? {}).filter((answer) => answer?.noAnswer).length : 0;
-  state.done = allRead && !imagesLeft;
+  state.done = allRead && !imagesLeft && !linksLeft;
   state.lastRunAt = new Date().toISOString();
-  return { state, cache, skipped, capped, imagesLeft, silent, seededThisRun, crawledThisRun, errors, timedOut: budget?.aborted };
+  return { state, cache, skipped, capped, imagesLeft, linksLeft, silent, seededThisRun, crawledThisRun, errors, timedOut: budget?.aborted };
 }
 
 /** A fresh, in-memory crawl. Even a stopped watch cannot replace a saved crawl or its queue. */
@@ -811,7 +899,7 @@ export async function watchCrawl(siteUrl: string, maxPages: number, urls: string
 
 /** Advance (or start) the crawl by up to maxPages this run. Resumable across calls. */
 export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promise<CrawlProgress> {
-  const { state, cache, skipped, capped, imagesLeft, silent, seededThisRun, crawledThisRun, errors, timedOut } = await runCrawl(siteUrl, opts);
+  const { state, cache, skipped, capped, imagesLeft, linksLeft, silent, seededThisRun, crawledThisRun, errors, timedOut } = await runCrawl(siteUrl, opts);
   if (opts.reset) keepPrevious(siteUrl);
   writeSiteJson(siteUrl, "crawl.json", cache);
   writeSiteJson(siteUrl, "crawl-state.json", state);
@@ -836,8 +924,8 @@ export async function crawlSite(siteUrl: string, opts: CrawlOptions = {}): Promi
     errors,
     statusCounts,
     redirectsFound,
-    note: imagesLeft
-      ? `Every page is read. Call crawl_site again to check the last ${imagesLeft} image${imagesLeft === 1 ? "" : "s"}.`
+    note: imagesLeft || linksLeft
+      ? `Every page is read. Call crawl_site again to check the last ${[imagesLeft && `${imagesLeft} image${imagesLeft === 1 ? "" : "s"}`, linksLeft && `${linksLeft} link${linksLeft === 1 ? "" : "s"} to other sites`].filter(Boolean).join(" and ")}.`
       : capped
       ? `Stopped at the ${CRAWL_CAP}-page limit — ${state.frontier.length} URLs were not crawled.`
       : state.done

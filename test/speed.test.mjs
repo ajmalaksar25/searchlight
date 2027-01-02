@@ -159,3 +159,40 @@ test("numbers of the whole site are not told as this page's", async () => {
   google(() => Response.json({ ...answer({ main: 5500 }), loadingExperience: { overall_category: "FAST", metrics: { INTERACTION_TO_NEXT_PAINT: { percentile: 90 } } } }));
   assert.match((await pageSpeed("https://shop.example/")).findings[0].title, /5\.5s, from a lab test/);
 });
+
+test("a jump people can see is told even at a score of 100, with what moved", async () => {
+  const jump = (shift, parts) => { const a = answer({ score: 1 }); a.lighthouseResult.audits["cumulative-layout-shift"] = { score: 1, numericValue: shift }; a.lighthouseResult.audits["layout-shifts"] = { score: 0, details: { items: parts } }; return a; };
+  const main = { score: 0.0568, node: { snippet: '<div id="main-content">' } };
+  google(() => Response.json(jump(0.0568, [{ score: 0.004, node: { snippet: "<p>" } }, main])));
+  const r = await pageSpeed("https://shop.example/");
+  assert.deepEqual(r.moved, [{ shift: 0.057, place: '<div id="main-content">' }]);
+  const told = r.findings.find((f) => f.id === "speed:jump");
+  assert.equal(told.severity, "info");
+  assert.match(told.why, /score can be 100.*<div id="main-content">/);
+  assert.match(speedLines(measuredIn(r)).join("\n"), /Moves while it loads: 0\.057 .*<div id="main-content">/);
+
+  google(() => Response.json(jump(0.3, [{ ...main, score: 0.3, subItems: { items: [{ cause: "Web font loaded" }] } }])));
+  const bad = await pageSpeed("https://shop.example/");
+  assert.deepEqual(bad.findings.filter((f) => /cls|jump/.test(f.id)).map((f) => f.id), ["cwv:cls"]);
+  assert.match(bad.findings.find((f) => f.id === "cwv:cls").why, /\(Web font loaded\)/);
+
+  const good = jump(0.35, [{ ...main, score: 0.35 }]);
+  good.loadingExperience = { overall_category: "FAST", metrics: { CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 3 } } };
+  google(() => Response.json(good));
+  const lab = (await pageSpeed("https://shop.example/")).findings.find((f) => f.id === "speed:jump");
+  assert.match(lab.why, /^The numbers from real visitors are good/);
+
+  google(() => Response.json(jump(0.004, [{ ...main, score: 0.004 }])));
+  const still = await pageSpeed("https://shop.example/");
+  assert.ok(!still.findings.some((f) => /cls|jump/.test(f.id)));
+  assert.equal(measuredIn(still).shift, undefined);
+});
+
+test("a page that got slower is told, and the usual difference between tests is not", async () => {
+  const then = async (...runs) => { fs.rmSync(path.join(home, "speed.json"), { force: true }); let r; for (const run of runs) { google(() => Response.json(answer(run))); r = await pageSpeed("https://shop.example/"); } return r.findings.find((f) => f.id === "speed:slower")?.title; };
+  assert.equal(await then({ score: 0.7, main: 3000 }), undefined);
+  assert.equal(await then({ score: 0.95, main: 1700 }, { score: 0.86, main: 2200 }), undefined);
+  assert.match(await then({ score: 0.9, main: 2000 }, { score: 0.72, main: 2400 }), /72 of 100 for speed, and was 90/);
+  assert.match(await then({ score: 0.95, main: 1700 }, { score: 0.9, main: 2900 }), /takes 2\.9 seconds, and took 1\.7 seconds/);
+  assert.equal(await then({ score: 0.72, main: 2900 }, { score: 0.95, main: 1700 }), undefined);
+});

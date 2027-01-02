@@ -3,7 +3,7 @@ import { env, SPEED_PATH, writeJson } from "./config.js";
 import type { CrawlCache } from "./crawl.js";
 import type { Severity, Finding } from "./diagnose.js";
 import { PAGESPEED_STEPS, pagespeedApiKey } from "./keys.js";
-import { CATEGORIES, FIELDS, type Failed, type PageSpeedAnswer, readSpeed, saving, seconds, size, type Speed } from "./lighthouse.js";
+import { CATEGORIES, FIELDS, type Failed, MOVES_FIX, type PageSpeedAnswer, readSpeed, saving, seconds, size, type Speed, VISIBLE_SHIFT } from "./lighthouse.js";
 import { boundaryFor, cleanHost, siteName } from "./util/web.js";
 
 /**
@@ -39,6 +39,8 @@ export interface SpeedResult {
   weight?: Speed["weight"];
   /** What would make it lighter or quicker, with Google's estimates, the largest first. */
   opportunities: { id: string; title: string; /** In words, with what comes sooner. Empty without an estimate. */ saves: string; savingsMs?: number; savingsBytes?: number; whatToDo: string; places: string[] }[];
+  /** What moved while it loaded in the lab test, the largest jump first. */
+  moved: Speed["moved"];
   /** Checks outside speed that it failed. */
   failedChecks: Failed[];
   /** What Google mentions without a score, such as security headers. */
@@ -59,6 +61,9 @@ export interface Measured {
   mainContentMs?: number;
   bytes?: number;
   requests?: number;
+  /** How far the page jumped while it loaded, when people can see it, and what moved. */
+  shift?: number;
+  moved?: string[];
   /** From real Chrome visitors, when Google has enough. */
   people?: Speed["people"];
   wouldHelp: string[];
@@ -230,13 +235,16 @@ export async function pageSpeed(address: string, strategy: "mobile" | "desktop" 
         "Reduce heavy JavaScript and long tasks on the main thread.");
   }
   const clsVal = own?.shift ?? lab.cls;
+  const what = speed.moved.length ? ` In the lab test this moved most: ${speed.moved[0].place}${speed.moved[0].cause ? ` (${speed.moved[0].cause})` : ""}` : "";
   if (clsVal != null) {
     const v = verdict("cls", clsVal);
     if (v !== "good")
       add(v, "cwv:cls", `Layout shifts as it loads (CLS ${clsVal}, from ${from(own?.shift)})`,
-        "CLS measures content jumping around while the page loads, which makes people tap the wrong thing.",
-        "Set explicit width/height on images and reserve space for ads/embeds.");
+        "CLS measures content jumping around while the page loads, which makes people tap the wrong thing." + what, MOVES_FIX);
   }
+  if (lab.cls != null && lab.cls >= VISIBLE_SHIFT && !findings.some((f) => f.id === "cwv:cls"))
+    add("info", "speed:jump", `Part of the page moves while it loads (${lab.cls} in a lab test, and up to 0.1 is good)`,
+      (lab.cls > 0.1 ? "The numbers from real visitors are good, so it may only show on a slow phone or a first visit." : "Google takes few or no points off for this, so the score can be 100 while visitors still see a jump.") + what, MOVES_FIX);
   if (lab.performanceScore != null && lab.performanceScore < 50) {
     const top = opportunities.slice(0, 2).map(named).join("; ");
     add("warning", "speed:score", `Low performance score (${lab.performanceScore}/100 in lab)`,
@@ -253,18 +261,31 @@ export async function pageSpeed(address: string, strategy: "mobile" | "desktop" 
 
   const result: SpeedResult = {
     url, ...(speed.url && speed.url !== url && { finalUrl: speed.url }), strategy, fetchedAt: new Date().toISOString(), scores: speed.scores, lab, lcpElement, field,
-    weight: speed.weight, opportunities, failedChecks: speed.failed, notScored: speed.unscored, ...(speed.warnings.length && { warnings: speed.warnings }), findings,
+    weight: speed.weight, opportunities, moved: speed.moved, failedChecks: speed.failed, notScored: speed.unscored, ...(speed.warnings.length && { warnings: speed.warnings }), findings,
     note: "One test differs a little from the next, so don't call a small change an improvement. Savings are Google's estimates. Leave small ones alone when the page is fast already, and don't promise a better place in Google for a higher score." +
       (people ? "" : " There are no numbers from real visitors: Google publishes them only for pages that enough people open in Chrome."),
   };
-  result.before = remember(url, measuredIn(result));
+  const before = (result.before = remember(url, measuredIn(result)));
+  const slower = before && slowerThan(before, measuredIn(result));
+  if (slower)
+    add("warning", "speed:slower", `Slower than on ${before.measuredAt.slice(0, 10)}: ${slower}`,
+      "Something that was added or changed since then may have made the page slower.",
+      "Run page_speed once more, because a single test can be off. If it stays, compare before.wouldHelp with opportunities, and look at what changed on the site since that day.");
   return result;
+}
+
+/** In words, when a page lost more than tests differ among themselves. */
+function slowerThan(before: Measured, now: Measured): string | undefined {
+  const [score, was] = [now.scores.speed, before.scores.speed], [main, earlier] = [now.mainContentMs, before.mainContentMs];
+  if (main !== undefined && earlier !== undefined && main >= earlier * 1.5 && main - earlier >= 1000) return `the main content takes ${seconds(main)}, and took ${seconds(earlier)}`;
+  return score !== undefined && was !== undefined && was - score >= 15 ? `${score} of 100 for speed, and was ${was}` : undefined;
 }
 
 const named = ({ title, saves }: SpeedResult["opportunities"][number]) => `${title}${saves && ` (about ${saves})`}`;
 
 export const measuredIn = (r: SpeedResult): Measured => ({
   measuredAt: r.fetchedAt, url: r.finalUrl ?? r.url, strategy: r.strategy, scores: r.scores, mainContentMs: r.lab.lcpMs ?? undefined, bytes: r.weight?.bytes, requests: r.weight?.requests,
+  ...(r.lab.cls != null && r.lab.cls >= VISIBLE_SHIFT && { shift: r.lab.cls, moved: r.moved.map(({ place }) => place) }),
   ...(r.field.hasData && { people: { verdict: r.field.overall ?? "", whole: !!r.field.wholeSite, main: r.field.lcpMs ?? undefined, input: r.field.inpMs ?? undefined, shift: r.field.cls ?? undefined } }),
   wouldHelp: r.opportunities.slice(0, 5).map(named), failedChecks: r.failedChecks.map((f) => f.title), notScored: r.notScored.map((n) => n.title), ...(r.warnings && { warnings: r.warnings }),
 });
@@ -274,7 +295,7 @@ type Log = Record<string, Measured[]>; // by device and address, the newest last
 
 const texts = (list: unknown) => Array.isArray(list) && list.every((one) => typeof one === "string");
 const whole = (m: Partial<Measured> | null) => !!m && typeof m.url === "string" && URL.canParse(m.url) && typeof m.measuredAt === "string" && !Number.isNaN(Date.parse(m.measuredAt)) && typeof m.scores === "object" && !!m.scores &&
-  [m.wouldHelp, m.failedChecks, m.notScored, m.warnings ?? []].every(texts) && [m.mainContentMs, m.bytes, m.people?.main].every((n) => n === undefined || typeof n === "number");
+  [m.wouldHelp, m.failedChecks, m.notScored, m.moved ?? [], m.warnings ?? []].every(texts) && [m.mainContentMs, m.bytes, m.shift, m.people?.main].every((n) => n === undefined || typeof n === "number");
 
 /** What is kept. Anything damaged is left out, so that it can't break a site check. */
 function readLog(): Log {
@@ -357,6 +378,7 @@ export function speedLines(m: Measured): string[] {
     scores.length ? `Scores out of 100: ${scores.join(", ")}` : "",
     m.people?.main === undefined ? "" : `Real visitors${m.people.whole ? " of the whole site" : ""}: main content after ${seconds(m.people.main)} or sooner for three in four`,
     m.wouldHelp.length ? `Would help: ${m.wouldHelp.join("; ")}` : speed === undefined ? "" : "Google found nothing that would save a noticeable amount",
+    m.shift === undefined ? "" : `Moves while it loads: ${m.shift} (up to 0.1 is good)${m.moved?.length ? `, mostly ${m.moved[0]}` : ""}`,
     m.failedChecks.length ? `Failed checks: ${m.failedChecks.join("; ")}` : "",
     m.notScored.length ? `Mentioned by Google without taking points off: ${m.notScored.join("; ")}` : "",
     ...(m.warnings ?? []).map((warning) => `Google warns: ${warning}`),

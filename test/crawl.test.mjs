@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -37,6 +38,11 @@ async function site(pages) {
 }
 
 /** Replace fetch with url -> { status, body, headers }; unknown hosts fail like DNS does. */
+/** No test asks real name servers: every name leads to a public address, unless a test says otherwise. */
+dns.lookup = async () => [{ address: "93.184.215.14", family: 4 }];
+let nameServers = "ENOTFOUND";
+dns.Resolver.prototype.resolve4 = async () => { throw Object.assign(new Error("dns"), { code: nameServers }); };
+
 function fakeWeb(pages) {
   const requested = [];
   globalThis.fetch = async (url) => {
@@ -404,4 +410,100 @@ test("a page with endless nested tags is reported, quickly, and does not stop th
   assert.deepEqual(findings.find((f) => f.id === "html:unreadable").sampleUrls, [url + "deep"]);
   assert.ok(!findings.find((f) => f.id === "title:missing")?.sampleUrls.includes(url + "deep"));
   assert.ok(ids(await auditPage(url + "deep")).includes("html:unreadable"));
+});
+
+test("links to pages on other sites that are gone are found, and only those", async () => {
+  const gone = Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND", hostname: "closed.test" } });
+  const pages = {
+    "https://links.test/": '<title>Home</title><a href="/two">2</a><a href="https://other.test/gone">a</a><a href="https://other.test/fine">b</a><a href="https://other.test/no">c</a><a href="https://closed.test/">d</a><a href="https://other.test/moved">e</a><a href="https://other.test/private/x">f</a><a href="https://silent.test/">g</a><a href="https://twitter.com/intent/tweet?url=x">h</a><a href="https://10.0.0.1/x">i</a><a href="https://nas.local/">j</a>',
+    "https://links.test/two": '<title>Two</title><a href="https://other.test/fine">b</a>',
+    "https://other.test/robots.txt": { body: "User-agent: *\nDisallow: /private/" },
+    "https://other.test/fine": { body: "x" },
+    "https://other.test/no": { status: 403 },
+    "https://other.test/moved": { status: 301, headers: { location: "https://other.test/gone" } },
+  };
+  for (const [url, page] of Object.entries(pages)) if (typeof page === "string") pages[url] = { body: page };
+  const asked = fakeWeb(pages), answer = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { if (String(url).startsWith("https://closed.test/")) throw gone; return answer(url, init); };
+  assert.equal((await crawlSite("https://links.test/")).done, true);
+  const rule = siteAuditRule("https://links.test/", "links:dead");
+  assert.deepEqual(rule.pages.map((p) => p.url), ["https://links.test/"]);
+  assert.deepEqual(rule.pages[0].links, [{ url: "https://other.test/gone", status: 404 }, { url: "https://closed.test/", status: 0 }, { url: "https://other.test/moved", status: 404 }]);
+  assert.match(siteAudit("https://links.test/").findings.find((f) => f.id === "links:dead").title, /1 page links to 3 pages on other sites that are gone/);
+  assert.deepEqual(asked.filter((u) => /private|twitter|10\.0\.0|\.local/.test(u)), []);
+  assert.equal(asked.filter((u) => u === "https://other.test/fine").length, 1, "asked once, however many pages link to it");
+
+  // Mended on the site, and one that gives no answer this time.
+  pages["https://links.test/"] = { body: '<title>Home</title><a href="/two">2</a><a href="https://other.test/fine">b</a>' };
+  await crawlSite("https://links.test/", { reset: true });
+  const change = siteAuditCompare("https://links.test/").rules.find((r) => r.rule === "links:dead");
+  assert.deepEqual([change.fixed, change.new, change.stillOpen], [1, 0, 0]);
+});
+
+test("a link is not called dead, or fixed, on a guess", async (t) => {
+  const lost = (hostname) => Object.assign(new TypeError("fetch failed"), { cause: { code: "ENOTFOUND", hostname } });
+  let links, status = 404, robots = { status: 404 };
+  const asked = [], look = dns.lookup;
+  t.after(() => { dns.lookup = look; nameServers = "ENOTFOUND"; });
+  globalThis.fetch = async (url) => {
+    const { host, pathname } = new URL(url);
+    asked.push(String(url));
+    if (host === "guess.test") return pathname === "/" ? new Response("<title>Home</title>" + links.map((l) => `<a href="${l}">x</a>`).join(""), { headers: { "content-type": "text/html" } }) : new Response("", { status: 404 });
+    if (host === "closed.test") throw lost(host);
+    return pathname === "/robots.txt" ? new Response(robots.body ?? "", { status: robots.status ?? 200 }) : new Response("", { status });
+  };
+  const dead = async () => { await crawlSite("https://guess.test/", { reset: true }); return siteAuditRule("https://guess.test/", "links:dead").pages.flatMap((p) => p.links.map((l) => l.url)); };
+  const change = () => { const r = siteAuditCompare("https://guess.test/").rules.find((r) => r.rule === "links:dead"); return r && [r.fixed, r.new, r.stillOpen]; };
+
+  links = ["https://closed.test/"];
+  nameServers = "ECONNREFUSED"; // no connection: nobody said that the name is gone
+  assert.deepEqual(await dead(), []);
+  nameServers = "ENOTFOUND";
+  assert.deepEqual(await dead(), links);
+
+  links = ["https://other.test/a"];
+  assert.deepEqual(await dead(), links);
+  for (const answer of [403, 429, 503]) {
+    status = 404; await dead();
+    status = answer; assert.deepEqual(await dead(), []);
+    assert.ok(!change()?.[0], answer + " does not say that the link works");
+  }
+  status = 404; await dead();
+  status = 200; await dead();
+  assert.equal(change()[0], 1);
+
+  status = 404; asked.length = 0;
+  for (const rules of [{ body: "User-agent: *\nAllow: /\n\nUser-agent: Searchlight\nDisallow: /" }, { status: 503 }]) { robots = rules; assert.deepEqual(await dead(), []); }
+  assert.ok(!asked.includes("https://other.test/a"), "robots.txt says no, or nobody knows");
+  robots = { status: 403 };
+  assert.deepEqual(await dead(), links);
+
+  dns.lookup = async () => [{ address: "93.184.215.14", family: 4 }, { address: "192.168.1.20", family: 4 }];
+  asked.length = 0;
+  assert.deepEqual(await dead(), []);
+  assert.ok(asked.every((u) => u.startsWith("https://guess.test/")), "a public name can lead into the own network");
+  dns.lookup = look;
+
+  // A dead link that moves past the last one we keep is not mended.
+  const many = (n) => Array.from({ length: n }, (_, i) => "https://fine.test/" + i);
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url, init) => (new URL(url).host === "fine.test" && !String(url).endsWith("robots.txt") ? new Response("") : before(url, init));
+  links = [...many(99), "https://other.test/a"];
+  assert.deepEqual(await dead(), ["https://other.test/a"]);
+  links = [...many(100), "https://other.test/a"];
+  assert.deepEqual(await dead(), []);
+  assert.ok(!change()?.[0]);
+});
+
+test("pages without a picture for previews, and overlong descriptions, are found across the site", async () => {
+  const url = await site({
+    "/": `<title>Home</title><meta property="og:image" content="/og.png"><meta name="description" content="${"word ".repeat(40)}"><a href="/a">a</a>`,
+    "/a": "<title>A</title><meta name=\"description\" content=\"Short.\"><a href='/b'>b</a><a href='/c'>c</a>",
+    "/b": "<title>B</title><meta name=\"twitter:image\" content=\"/og.png\">",
+    "/c": "<title>C</title><meta property=\"og:image:url\" content=\"/og.png\">",
+    "/og.png": (_req, res) => res.writeHead(200, { "content-type": "image/png" }).end("x"),
+  });
+  await crawlSite(url);
+  assert.deepEqual(siteAuditRule(url, "social:image").pages.map((p) => p.url), [url + "a"]);
+  assert.deepEqual(siteAuditRule(url, "meta:long").pages.map((p) => p.url), [url]);
 });

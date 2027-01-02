@@ -1,4 +1,4 @@
-import { isGone, loadKnown, weightKnown, type Crawl, type CrawlRecord } from "./crawl.js";
+import { isGone, linkKnown, loadKnown, weightKnown, type Crawl, type CrawlRecord } from "./crawl.js";
 import type { Rule } from "./siteaudit.js";
 import { boundaryFor, normKey } from "./util/web.js";
 
@@ -23,10 +23,11 @@ export interface RuleChanges {
   notRecrawled: CrawlRecord[];
 }
 
-/** The rules that need an answer from the image's server, with the images a page has. */
-const IMAGE_RULES: Record<string, { on: (r: CrawlRecord) => string[] | undefined; known: typeof loadKnown }> = {
-  "social:image-broken": { on: (r) => r.images && (r.shareImage ? [r.shareImage] : []), known: loadKnown },
-  "img:heavy": { on: (r) => r.images, known: weightKnown },
+/** The rules that need an answer from another server, with what a page has there. */
+const IMAGE_RULES: Record<string, { on: (r: CrawlRecord) => string[] | undefined; known: (crawl: Crawl, url: string) => boolean }> = {
+  "social:image-broken": { on: (r) => r.images && (r.shareImage ? [r.shareImage] : []), known: ({ images }, url) => loadKnown(images?.[url]) },
+  "img:heavy": { on: (r) => r.images, known: ({ images }, url) => weightKnown(images?.[url]) },
+  "links:dead": { on: (r) => (r.moreLinks ? undefined : r.externalLinks), known: ({ links }, url) => linkKnown(links?.[url]) },
 };
 
 export const isHtml = (r: CrawlRecord): boolean => r.status === 200 && (r.contentType ?? "").includes("text/html");
@@ -135,7 +136,7 @@ class Side {
 
   unknownImages(id: string, r: CrawlRecord): string[] | undefined {
     const { on, known } = IMAGE_RULES[id];
-    return on(r)?.filter((url) => !known(this.audited.crawl.images?.[url]));
+    return on(r)?.filter((url) => !known(this.audited.crawl, url));
   }
 }
 

@@ -63,6 +63,9 @@ export interface Diagnosis {
   };
 }
 
+/** What "request indexing" can and cannot do. The number is what we saw, as Google publishes none. */
+const REQUESTS = "Search Console takes only about ten such requests a day for all your sites together, so start with the pages that matter most. A request makes Google look again. It does not promise a place.";
+
 // How each coverageState reads to a human + how worried to be.
 const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: string }> = {
   "Submitted and indexed": {
@@ -78,17 +81,17 @@ const STATE_MAP: Record<string, { severity: Severity; why: string; whatToDo: str
   "URL is unknown to Google": {
     severity: "warning",
     why: "Google has never even seen this page — it hasn't been discovered, so it can't rank.",
-    whatToDo: "Make sure it's in a sitemap Google can actually read, and link to it from other pages.",
+    whatToDo: `Make sure it's in a sitemap Google can actually read, and link to it from other pages. ${REQUESTS}`,
   },
   "Crawled - currently not indexed": {
     severity: "warning",
     why: "Google looked at the page but decided not to index it — usually the content is thin, too similar to another page, or low value.",
-    whatToDo: "Make the page more substantial and unique, add internal links to it, then request indexing.",
+    whatToDo: "Make the page more substantial and unique, add internal links to it, then request indexing. " + REQUESTS,
   },
   "Discovered - currently not indexed": {
     severity: "warning",
     why: "Google knows the page exists but hasn't bothered to crawl it yet — often a quality or crawl-budget signal.",
-    whatToDo: "Strengthen internal links and content quality; request indexing for the important ones.",
+    whatToDo: `Strengthen internal links and content quality; request indexing for the important ones. ${REQUESTS}`,
   },
   "Page indexed without content": {
     severity: "warning",

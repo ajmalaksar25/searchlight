@@ -461,20 +461,28 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   add("warning", "meta:missing", noMeta, n(noMeta, "has no meta description", "have no meta description"), "This is the summary text under your title in Google — without it Google picks a random snippet.", "Add a unique 1–2 sentence meta description (≈150–160 characters) to each page.", judged);
   const { pages: dupMeta, partners: metaPartners } = sharing((r) => r.metaDescription);
   add("info", "meta:duplicate", dupMeta, `${dupMeta.length} pages share a meta description with another page`, "A repeated description tells searchers nothing about which page they are looking at, and Google tends to replace it.", "Write a separate description for each page.", judged, { partners: metaPartners, detail: (r) => ({ metaDescription: r.metaDescription }) });
+  const longMeta = onPage.filter((r) => (r.metaDescription?.length ?? 0) > 160);
+  add("info", "meta:long", longMeta, n(longMeta, "has a description over 160 characters", "have a description over 160 characters"), "Google cuts a long description off, often in the middle of a sentence.", "Say the most important thing first, in about 150 to 160 characters.", judged, { detail: (r) => ({ metaDescription: r.metaDescription, length: r.metaDescription!.length }) });
   const scriptOnly = onPage.filter((r) => r.scriptOnly);
   add("warning", "content:script-only", scriptOnly, `We received ${n(scriptOnly, "without its text", "without their text")}`, SCRIPT_ONLY_WHY, SCRIPT_ONLY_FIX, judged);
 
   const noH1 = onPage.filter((r) => r.h1Count === 0 && !r.scriptOnly);
-  add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.", judged);
+  add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.", judged.filter((r) => !r.scriptOnly));
   const manyH1 = onPage.filter((r) => (r.h1Count ?? 0) > 1);
   add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 per page and use H2 or H3 for the rest.", judged, { detail: (r) => ({ h1Count: r.h1Count }) });
   const noAlt = onPage.filter((r) => r.imagesNoAlt?.length);
   add("info", "img:alt", noAlt, n(noAlt, "has images without alt text", "have images without alt text"), "Alt text helps Google understand images and is needed for accessibility.", 'Describe each meaningful image in its alt attribute; use alt="" for decorative ones.', judged, { detail: (r) => ({ images: r.imagesNoAlt }) });
 
+  const noShare = onPage.filter((r) => r.shareImage === null && !r.scriptOnly);
+  add("info", "social:image", noShare, n(noShare, "has no picture for link previews", "have no picture for link previews"), "Shared on WhatsApp, LinkedIn or Slack, the link shows only text, and fewer people open it.", "Add an og:image tag with a picture of about 1200 by 630 pixels. One picture for the whole site is a good start.", judged.filter((r) => r.shareImage !== undefined && !r.scriptOnly));
   const badShare = onPage.filter((r) => r.brokenShareImage);
   add("warning", "social:image-broken", badShare, n(badShare, "has a share image that does not load", "have a share image that does not load"), "The page names a picture for link previews, but its address gives an error, a web page or an empty file. Shared on LinkedIn, X or WhatsApp, the link shows no picture.", "Open the address in the og:image tag and make it return the image.", judged, { detail: (r) => ({ image: r.brokenShareImage }) });
   const heavy = onPage.filter((r) => r.heavyImages?.length);
   add("warning", "img:heavy", heavy, n(heavy, `loads an image over ${HEAVY_IMAGE_KB} KB`, `load an image over ${HEAVY_IMAGE_KB} KB`), "Every visitor downloads the full file, however small it is shown. On a phone that delays the page.", "Resize it to the size it is shown at, save it as WebP or AVIF, and offer smaller versions with srcset.", judged, { detail: (r) => ({ images: r.heavyImages }) });
+
+  const deadLinks = onPage.filter((r) => r.deadLinks?.length);
+  const deadCount = new Set(deadLinks.flatMap((r) => r.deadLinks!.map(({ url }) => url))).size;
+  add("warning", "links:dead", deadLinks, `${n(deadLinks, "links", "link")} to ${deadCount === 1 ? "a page on another site that is" : `${deadCount} pages on other sites that are`} gone`, "Visitors who follow the link land on an error. Often the page moved, its site closed, or it is private, such as a GitHub repository only you can see.", "Open each link in a private window, as a few sites turn programs away with the same answer. Then point it at the new address or take it out.", judged.filter((r) => r.externalLinks), { technical: deadLinks[0] && `e.g. ${deadLinks[0].url} -> ${deadLinks[0].deadLinks![0].url}`, detail: (r) => ({ links: r.deadLinks }) });
 
   // --- orphans ---
   add("warning", "links:orphan", orphans, `${orphans.length} page${orphans.length > 1 ? "s are" : " is"} orphaned (no internal links found)`, "We found no links to these pages from other pages we read. That makes them harder for Google to discover.", "Add internal links to these pages from related, well-linked pages.", status.done ? html200 : []);
