@@ -1,5 +1,6 @@
 import { siteAudit, type SiteAudit } from "./siteaudit.js";
 import type { Finding, Severity } from "./diagnose.js";
+import { speedLines } from "./speed.js";
 
 /**
  * Format a site_audit into a shareable Markdown report (for founders, devs, or
@@ -35,6 +36,7 @@ export function siteAuditReport(siteUrl: string): { markdown: string; audit: Sit
     `| Internal links | ${a.graph.edges} |`,
     ""
   );
+  if (a.speed && "measuredAt" in a.speed) L.push("## Speed and quality of the front page", "", ...speedLines(a.speed).map((line) => `- ${line}`), "");
 
   const groups: [string, Severity][] = [
     ["Fix now", "critical"],

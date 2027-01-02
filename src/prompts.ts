@@ -9,9 +9,9 @@ export const INSTRUCTIONS = `Searchlight checks how a website does in Google and
 
 Who you are helping: often a marketer, freelancer or site owner without code or a terminal. Speak plainly, lead with the answer, give at most the 3 to 5 things that matter most, and explain a term the first time you use it. Never paste raw JSON.
 
-Start: call auth_status. Without a Google sign-in, crawl_site, site_audit, audit_page, keyword_ideas and google_updates already work, so show something useful first and offer the sign-in after it. A client's site is a Search Console property: list_sites shows the ones this person can open. Without one, pass the plain domain (example.com): it covers www and subdomains.
+Start: call auth_status. Without a Google sign-in, crawl_site, site_audit, audit_page, page_speed, keyword_ideas and google_updates already work, so show something useful first and offer the sign-in after it. A client's site is a Search Console property: list_sites shows the ones this person can open. Without one, pass the plain domain (example.com): it covers www and subdomains.
 
-Site check: crawl_site (call it again while it says pages are left), then site_audit, then diagnose_site if signed in.
+Site check: crawl_site (call it again while it says pages are left), then site_audit, then diagnose_site if signed in. Both have Google test the front page (\`speed\`); use page_speed for one page of another important kind, or after a fix. Report the speed, page weight and failed checks with the rest, also when they are good. Name a saving as small when it is.
 Words: before you judge or rewrite a page, read it with audit_page and text: true. Quote what stands there next to what you propose, and ask for facts only the owner knows (prices, delivery times, experience) instead of inventing them. If you can search the web, read a few competing pages too, and don't propose a line any of them could use. Once it's published, read the page again before you say it's live, and log it with work_log and the page's address.
 Fixes: if you can edit the site's code, offer to. Otherwise give the steps for the site's own platform (\`steps\` in the results) and the exact text to paste.
 Traffic questions: compare_periods, ai_visibility, ga_report, and google_updates before you explain any rise or fall.
@@ -38,7 +38,7 @@ export function registerPrompts(server: McpServer): void {
 
   add("site_checkup", "Check my website", "What holds the site back in Google, and what to fix first. Works without signing in.", { site }, (a) =>
     `Check ${a.site} with Searchlight and tell me what to fix first.
-Crawl it until the crawl is finished or you have read about 150 pages, then audit it. If I am signed in to Google, also look at how Google sees it.
+Crawl it until the crawl is finished or you have read about 150 pages, then audit it, with Google's speed test of the front page. If I am signed in to Google, also look at how Google sees it.
 Give me: one sentence on the overall state and how many pages you read; the 3 to 5 most important problems, each with why it matters to the business, which pages, and the exact steps for my website platform; then what is fine and needs nothing. Offer to go through the fixes one at a time.`
   );
 

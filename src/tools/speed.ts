@@ -10,9 +10,11 @@ export const register: ToolModule = (server, ctx) => {
     {
       title: "Page speed & Core Web Vitals",
       description:
-        "Measure a page's speed via PageSpeed Insights: the Lighthouse lab score plus real-user Core Web Vitals " +
-        "(LCP, INP, CLS) from CrUX when available, with plain-English findings on what's slow and how to fix it. " +
-        "Requires a PageSpeed API key.",
+        "Have Google test a public page (PageSpeed Insights): scores for speed, accessibility, best practices, SEO basics " +
+        "and use by AI agents; Core Web Vitals (LCP, INP, CLS) from the test and from real visitors when there are enough; " +
+        "page weight and heaviest files; what would help, with estimated savings; every failed check with where it is; and " +
+        "the measurement before this one. Part of every site check, also when the site looks fine. Takes about 20 seconds. Without a key " +
+        "of the user's own, the page's address goes to Google through searchlight.ajmalaksar.com, which does not store it.",
       inputSchema: {
         url: z.string().describe("The full public URL to test."),
         strategy: z

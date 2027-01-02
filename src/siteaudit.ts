@@ -5,6 +5,7 @@ import { hidesFromAi, OVER_LIMIT_FIX, OVER_LIMIT_WHY, SCRIPT_ONLY_FIX, SCRIPT_ON
 import { boundaryFor, normKey, sitesOn, type SiteShare } from "./util/web.js";
 import { stepsFor } from "./platforms.js";
 import { DATES_FIX, DATES_WHY } from "./schemadates.js";
+import { siteSpeed, type SiteSpeed } from "./speed.js";
 
 /**
  * Turns a crawl (crawl.json, produced by crawl_site) into a triaged, site-wide
@@ -27,6 +28,7 @@ export interface SiteAudit {
   sites?: SiteShare[]; // when the pages belong to more than one site on the domain
   scopeNote?: string;
   platform: string | null; // the website builder most pages come from
+  speed?: SiteSpeed; // the last page_speed of the front page; the grade is about the crawl alone
   metrics: {
     total: number;
     htmlPages: number;
@@ -91,8 +93,9 @@ const NO_CRAWL = "No crawl data yet — run crawl_site first, then re-run site_a
 const PAGE_ROWS = 50;
 const PAGE_LINKS = 500;
 
-export function siteAudit(siteUrl: string): SiteAudit {
-  return analyzeCrawl(siteUrl, latestCrawl(siteUrl)).audit;
+export function siteAudit(siteUrl: string): SiteAudit & { speed: SiteSpeed } {
+  const crawl = latestCrawl(siteUrl), { findings, ...audit } = analyzeCrawl(siteUrl, crawl).audit;
+  return { ...audit, speed: siteSpeed(siteUrl, crawl.records), findings };
 }
 
 /** For a baseline: how many pages a crawl read, how many addresses each rule affects, and which sites they are on. */

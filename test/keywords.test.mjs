@@ -26,7 +26,7 @@ test("keyWords drops filler and folds a plural", () => {
 });
 
 test("keyword_ideas splits what people search into covered and gaps, most repeated first", async () => {
-  const site = "https://cards.test/";
+  const site = "https://cards.example/";
   const page = (path, title, indexable = true) => [site + path, { url: site + path, title, indexable, status: 200 }];
   writeSiteJson(site, "crawl.json", Object.fromEntries([
     page("city", "Wedding cards online in one big city"),
@@ -70,7 +70,7 @@ test("page_speed names the main content and says when text is shown late", async
   });
   const speed = async (table) => {
     globalThis.fetch = async () => Response.json(answer(table));
-    return pageSpeed("https://cards.test/");
+    return pageSpeed("https://cards.example/");
   };
   const delay = { subpart: "elementRenderDelay", duration: 1208.3 };
   const text = await speed([delay]);
@@ -98,7 +98,7 @@ test("page_speed gives the advice its own numbers point to, and lists no check t
         },
       },
     });
-    const r = await pageSpeed("https://cards.test/");
+    const r = await pageSpeed("https://cards.example/");
     return { ids: r.opportunities.map((o) => o.id), advice: r.findings[0]?.whatToDo };
   };
   const image = { timeToFirstByte: 100, resourceLoadDelay: 1585, resourceLoadDuration: 291, elementRenderDelay: 50 };

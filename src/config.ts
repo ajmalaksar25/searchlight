@@ -41,6 +41,8 @@ export const TOKEN_PATH = path.join(CONFIG_DIR, "token.json");
 export const CLIENT_PATH = path.join(CONFIG_DIR, "client.json");
 /** API keys saved with `searchlight pagespeed-key <key>`. */
 export const KEYS_PATH = path.join(CONFIG_DIR, "keys.json");
+/** What page_speed measured, for the audits and to compare the next one with. */
+export const SPEED_PATH = path.join(CONFIG_DIR, "speed.json");
 export const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
 export const SITES_DIR = path.join(CONFIG_DIR, "sites");
 

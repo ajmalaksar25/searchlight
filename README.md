@@ -26,7 +26,7 @@ your site, tells you in plain English what to fix, and writes the monthly report
 **Nothing installed yet?** Paste one address into the [page check](https://searchlight.ajmalaksar.com/page-check). It tells
 you whether something on that page keeps Google away.
 
-- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, and nothing sent to us.
+- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, and your numbers are never sent to us.
 - **Says what to do on your platform.** Exact menu steps for WordPress (also with Yoast or Rank Math), Shopify, Wix,
   Squarespace, Webflow, Ghost, HubSpot and Framer, or a fix in the code if your agent can edit it.
 - **Remembers each client.** Their name, what counts as a result for them, and the work you did.
@@ -218,7 +218,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 |---|---|
 | Your sites | `list_sites`, `use_site`, `get_active_site`, `set_default_site`, `account_overview` (all sites, what moved) |
 | Clients | `client_report`, `client_profile`, `work_log` |
-| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
+| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed`, `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `fading_pages`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
 | Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
 | Before and after | `change_result`, `snapshot_baseline`, `list_snapshots`, `progress_report` |
@@ -298,8 +298,9 @@ one site of a domain page by page, so its impressions can differ a little from t
 ## Local-first & private
 
 Searchlight runs as a **local** server. You sign in with your own Google account; the token is
-stored only on your device. There is no hosted backend and no data warehouse — each person runs
-their own. Read-only by default; write and provisioning scopes are opt-in, requested only when
+stored only on your device, and your numbers come straight from Google to you. One thing passes through our website: for a
+speed test without a key of your own, the page's address goes to Google through searchlight.ajmalaksar.com, which does not
+store it. Set `SEARCHLIGHT_NO_SPEED=1` to leave speed out of site checks. Read-only by default; write and provisioning scopes are opt-in, requested only when
 you start a setup action. Open source and MIT licensed. See the [Privacy Policy](https://searchlight.ajmalaksar.com/privacy).
 
 ---
@@ -311,6 +312,7 @@ Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/se
 
 ```
 searchlight audit <site>     Check a live site now, without signing in
+searchlight speed <page>     Have Google test one page: speed, weight, accessibility, best practices
 searchlight watch <site>     Report only what is new since the last run (exit code 2: new problems)
 searchlight login [file]     Sign in with Google; for Analytics, pass your own client_secret JSON file once
 searchlight logout           Remove the stored token
@@ -323,7 +325,7 @@ searchlight serve            Start the MCP server over stdio (default)
 
 ## How did it go?
 
-Searchlight sends nothing back, so we only know what you tell us. If you checked a site, [tell us in a minute](https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml) where
+We can't see how your check went, so we only know what you tell us. If you checked a site, [tell us in a minute](https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml) where
 you got stuck and what was useful. Leave out addresses and numbers you want to keep private: the page is public.
 
 ## Develop

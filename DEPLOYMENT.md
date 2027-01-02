@@ -14,8 +14,8 @@ Codex, or any MCP client), plus running the CLI headless for scheduled jobs.
 - **Node.js ≥ 20.18.1** (declared in `engines`; `cheerio` and `open` need it).
 - **npm** (ships with Node) to install and build.
 - A **Google account** with access to the Search Console / Analytics properties you want to work on.
-- Optional: a **PageSpeed Insights API key** for the page-speed / Core Web Vitals tools. A source
-  checkout has no bundled key, so these tools need your own (see §6).
+- Optional: a **PageSpeed Insights API key** (see §6). Without one, speed tests go to Google through
+  searchlight.ajmalaksar.com.
 
 Runtime dependencies (installed for you by `npm install`):
 
@@ -325,7 +325,8 @@ fallback, so pre-rename setups keep working):
 | `SEARCHLIGHT_OAUTH_CREDENTIALS` | Path to a downloaded `client_secret.json` (alternative to the two above) |
 | `SEARCHLIGHT_BUNDLED_CLIENT_ID` / `SEARCHLIGHT_BUNDLED_CLIENT_SECRET` | Maintainer bundled client (usually left to `bundled-client.json`) |
 | `SEARCHLIGHT_DEFAULT_SITE` | Property used when a tool call omits `siteUrl` and no session site is set |
-| `SEARCHLIGHT_PAGESPEED_API_KEY` | PageSpeed Insights API key — overrides the bundled quota key so calls run against your own project quota (needed in a source checkout, which has no bundled key) |
+| `SEARCHLIGHT_PAGESPEED_API_KEY` | PageSpeed Insights API key. With it, speed tests go straight to Google on your own quota, and not through searchlight.ajmalaksar.com |
+| `SEARCHLIGHT_NO_SPEED` | `1` leaves Google's test of the front page out of site checks |
 | `SEARCHLIGHT_CRUX_API_KEY` | CrUX API key (falls back to the PageSpeed key if unset) |
 | `SEARCHLIGHT_ENABLE_WRITE` | Same as `--write` |
 | `SEARCHLIGHT_ENABLE_SETUP` | Same as `--setup` |

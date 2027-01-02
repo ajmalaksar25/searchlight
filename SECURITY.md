@@ -1,6 +1,6 @@
 # Security
 
-Searchlight runs on your computer. There is no Searchlight server, no account and no telemetry. Found a problem? See
+Searchlight runs on your computer. There is no account and no telemetry, and no server of ours sees your Google data. Found a problem? See
 [the last section](#report-a-problem).
 
 ## What it asks Google for
@@ -32,6 +32,7 @@ Everything is in `~/.searchlight`, or `~/.gsc-mcp` if you started with an early 
 | `token.json` | Your Google token. Treat it like a password. |
 | `client.json`, `keys.json` | Your own Google client and PageSpeed key, if you gave one |
 | `config.json` | Your sites and their short names |
+| `speed.json` | The last speed tests of each page |
 | `sites/<code>/` | Per site: which pages Google has, crawls, what `watch` saw last time, earlier snapshots, client details and the work log |
 
 Client reports go to `Documents/Searchlight reports`, or wherever you ask.
@@ -46,7 +47,8 @@ you share, run `chmod 700 ~/.searchlight`. On Windows your user folder's own per
 | Google Search Console and Analytics | You ask about your data | The site, dates and pages you ask about |
 | The website you name | An audit or a crawl | Ordinary page requests, without any sign-in |
 | Hosts of images on that website | A crawl | A request for the image |
-| Google PageSpeed Insights | You ask for speed | The page's address and your PageSpeed key |
+| Google PageSpeed Insights | You ask for a site check or for speed, with a PageSpeed key of your own | The page's address and your key |
+| `searchlight.ajmalaksar.com` | The same, without a key of your own. `SEARCHLIGHT_NO_SPEED=1` keeps it out of site checks | The page's address. It asks Google with our key. We count that a test was made, without the address |
 | Google's search suggestions | You ask for keyword ideas | The words you start from |
 | Google's Search Status page | A question that involves Google updates | Nothing about you or your site |
 | IndexNow (Bing and others) | You ask to submit pages | The addresses you submit |
