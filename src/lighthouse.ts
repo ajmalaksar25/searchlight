@@ -23,6 +23,8 @@ export interface Speed {
   /** What three in four real Chrome visitors had or better in the last 28 days. `whole` when Google only knows the site as a whole. */
   people?: { verdict: string; whole: boolean; main?: number; input?: number; shift?: number };
   improve: Improvement[];
+  /** What moved while the page loaded, the largest jump first. `cause` when Google found one. */
+  moved: { shift: number; place: string; cause?: string }[];
   failed: Failed[];
   /** What Google mentions without taking points off. */
   unscored: { id: string; title: string; notes: string[] }[];
@@ -42,6 +44,10 @@ export interface PageSpeedAnswer {
     audits?: Record<string, Audit | undefined>;
   };
 }
+
+/** A score of 100 allows a jump of up to 0.1. From here on people can see it. */
+export const VISIBLE_SHIFT = 0.02;
+export const MOVES_FIX = "Give pictures, ads and embeds their width and height, so that their place is kept. If a large part of the page moved, look for something above it that comes or goes when the scripts start, such as a banner or a widget: keep its place free, or put it after the content.";
 
 /** The common ones in plain words. The others keep Google's. */
 const WORDS: Record<string, [title: string, fix: string]> = {
@@ -78,7 +84,7 @@ const WORDS: Record<string, [title: string, fix: string]> = {
   "errors-in-console": ["Errors in the browser", "Something on the page fails when it loads. The browser’s console shows what."],
   "is-on-https": ["Not everything comes over https", "Load every file over https."],
   "deprecations": ["Outdated browser features", "The page uses features that browsers will remove."],
-  "cumulative-layout-shift": ["Content that jumps while the page loads", "Give pictures, ads and embeds their width and height, so that their place is kept."],
+  "cumulative-layout-shift": ["Content that jumps while the page loads", MOVES_FIX],
   "aria-roles": ["Roles that don’t exist", "A role attribute has a value that screen readers don’t know. Use a real one, or plain HTML."],
   "aria-allowed-attr": ["Labels that don’t fit their element", "Some aria- attributes aren’t allowed on the element they’re on. Remove them or use the right role."],
   "agent-accessibility-tree": ["Hard to use for AI agents", "Parts of the page have names or roles that a program can’t understand. Fixing them helps screen readers too."],
@@ -87,7 +93,7 @@ const WORDS: Record<string, [title: string, fix: string]> = {
 const plain = (text = "") => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/`/g, "").replace(/\s*(Learn (more|how)\b[^.]*|[^.]*\blearn more\b[^.]*)\.?\s*$/i, "").trim();
 const words = (id: string, audit: Audit) => WORDS[id] ? { title: WORDS[id][0], fix: WORDS[id][1] } : { title: plain(audit.title) || id, fix: plain(audit.description) };
 
-type Item = { url?: unknown; node?: { snippet?: unknown }; source?: { url?: unknown }; sourceLocation?: { url?: unknown }; description?: unknown; value?: unknown; element?: unknown; issue?: unknown; severity?: unknown; directive?: unknown; items?: unknown };
+type Item = { url?: unknown; node?: { snippet?: unknown }; source?: { url?: unknown }; sourceLocation?: { url?: unknown }; description?: unknown; value?: unknown; element?: unknown; issue?: unknown; severity?: unknown; directive?: unknown; items?: unknown; score?: unknown; cause?: unknown; subItems?: unknown };
 const items = (audit?: Audit) => (Array.isArray(audit?.details?.items) ? audit.details.items.filter((item): item is Item => !!item && typeof item === "object") : []);
 const text = (value: unknown, limit = 200) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, limit) : "");
 /** Where on the page, or in which file. This is text from the page itself. */
@@ -144,6 +150,10 @@ export function readSpeed({ loadingExperience: field, lighthouseResult: result }
       verdict: field.overall_category, whole: !!field.origin_fallback, main: people("LARGEST_CONTENTFUL_PAINT_MS"), input: people("INTERACTION_TO_NEXT_PAINT"), shift: shifted === undefined ? undefined : shifted / 100,
     } : undefined,
     improve, failed,
+    moved: items(audits["layout-shifts"]).map((item) => {
+      const cause = items({ details: item.subItems as Audit["details"] }).map((one) => plain(text(one.cause))).find(Boolean);
+      return { shift: Math.round((number(item.score) ?? 0) * 1000) / 1000, place: text(item.node?.snippet), ...(cause && { cause }) };
+    }).filter((one) => one.place && one.shift >= 0.01).sort((a, b) => b.shift - a.shift).slice(0, 3),
     unscored: UNSCORED.flatMap((id) => {
       const notes = items(audits[id]).map((item) => plain(text(item.description)) || text(item.url) || text(item.node?.snippet)).filter(Boolean);
       return notes.length ? [{ id, title: plain(audits[id]!.title), notes: [...new Set(notes)].slice(0, 5) }] : [];

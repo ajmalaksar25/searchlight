@@ -261,10 +261,12 @@ with the rest of the site. It lists other work and Google updates and says when 
 
 **`crawl_site` → `site_audit` → `export_report`** crawl your live site directly (no Google
 scope, no quota), then produce a triaged, site-wide technical-SEO report (status/redirects/
-canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/broken share images/heavy images/incomplete dates in structured data/HTML past the 2 MB Google reads)
+canonicals/orphans/link-graph/schema/hreflang/titles/meta descriptions/H1/alt text/missing or broken share images/heavy images/links to pages on other sites that are gone/
+incomplete dates in structured data/HTML past the 2 MB Google reads)
 you can share as Markdown.
 `site_audit` with `rule` (a finding id, e.g. `status:4xx`) lists every affected URL of that rule, with
-what to fix and the pages linking to it, paged by `offset`.
+what to fix and the pages linking to it, paged by `offset`. A link to another site counts as dead only when that page answers
+404 or 410, or when the site's name no longer exists. A site that refuses the request is never called dead.
 For before and after: fix, run `crawl_site` with `reset: true`, then `site_audit` with `compare: true`
 for fixed, new and still-open pages per rule. The crawl that `reset` replaced is kept for this. A page is only called
 fixed when the new crawl read it again without the problem, and only called new when the earlier one read it without. A

@@ -157,7 +157,7 @@ test("a baseline does not turn a check it could not do into a zero", async () =>
   await crawlSite(url, { reset: true });
   const { pageChecks, headline } = diffSnapshots(before, (await captureSnapshot(url)).snapshot);
   assert.deepEqual(pageChecks.worse, []);
-  assert.deepEqual(pageChecks.notComparable, [{ rule: "img:heavy", before: 0, after: 1, fixed: 0, new: 0, stillOpen: 0, notCheckedBefore: 1 }]);
+  assert.deepEqual(pageChecks.notComparable, ["social:image", "img:heavy"].map((rule) => ({ rule, before: 0, after: 1, fixed: 0, new: 0, stillOpen: 0, notCheckedBefore: 1 })));
   assert.doesNotMatch(headline, /More pages affected/);
 });
 
