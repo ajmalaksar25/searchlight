@@ -194,7 +194,7 @@ The biggest friction in the whole product is Google auth. We attack it on three 
 - **Tier 1 — zero-config (target / default once verified).** Ship the maintainer-owned, Google-**verified** Desktop client embedded in the package. The user sets **no env vars at all** and just signs in. Desktop-type client secrets are not treated as confidential by Google's installed-app flow, so embedding is acceptable; use PKCE.
 - **Tier 0 — bring-your-own (works day one; pre-verification; isolation).** The §5.1 flow. `searchlight setup` opens each Google Cloud page in order and says exactly what to paste.
 - **In-conversation login (no terminal).** The **`auth_login`** tool starts the loopback flow from inside the chat — the user says "log me into Search Console," the browser opens, the token is captured, done. The CLI `searchlight login` stays for terminal users. Unauthenticated tool calls return a one-tap next step (with the URL), never a stack trace.
-- **Self-driving first run.** `auth_status` returns a `setupState` (`needs_oauth_client | needs_login | needs_pagespeed_key | ready`) and a human `nextStep`; the `gsc-seo` skill (§14) reads it and walks a non-technical user through whatever's missing — so "tell Claude to set it up for me" works.
+- **Self-driving first run.** `auth_status` returns a `setupState` (`needs_oauth_client | needs_login | ready`) and a human `nextStep`; the `gsc-seo` skill (§14) reads it and walks a non-technical user through whatever's missing — so "tell Claude to set it up for me" works.
 
 **Precedence** (extends §5.5): explicit `SEARCHLIGHT_OAUTH_*` / `SEARCHLIGHT_OAUTH_CREDENTIALS` → bundled Tier-1 client → guided setup. The PageSpeed key stays optional and degrades gracefully; it never blocks onboarding.
 
@@ -297,7 +297,7 @@ Three heuristic scores plus a unified "fix these first" list. **Honesty note for
 | **E‑E‑A‑T (EEO)** | author bylines / `author` schema; outbound citations to trusted sources; last-updated / freshness dates; about/contact presence; original vs thin content signals |
 | **GEO** | front-loaded direct answers; FAQ/HowTo/QAPage schema; factual density & extractability; clear headings as answerable questions; quotable structure. **Delegates to the `ai-seo` skill** for the deep analysis |
 
-Each score returns `{ value, grade, topGaps[], whatToFix[] }` where `whatToFix` items are concrete and grounded in Google's SEO Starter Guide checklist (titles, meta descriptions, descriptive URLs, canonicalization, alt text, internal links, "avoid intrusive interstitials/distractions"). Also surfaces **what's missing entirely** ("no structured data found", "no sitemap submitted", "no page-speed data — set `SEARCHLIGHT_PAGESPEED_API_KEY`").
+Each score returns `{ value, grade, topGaps[], whatToFix[] }` where `whatToFix` items are concrete and grounded in Google's SEO Starter Guide checklist (titles, meta descriptions, descriptive URLs, canonicalization, alt text, internal links, "avoid intrusive interstitials/distractions"). Also surfaces **what's missing entirely** ("no structured data found", "no sitemap submitted", "speed not measured yet").
 
 ---
 
@@ -330,7 +330,7 @@ Results cache to `audits/<hash>.json` and feed `report.json.pageIssues`.
 
 ## 10. Page speed (PageSpeed Insights + CrUX)
 
-Addresses "I haven't been watching page speed." Uses the **PageSpeed Insights API** (Lighthouse lab scores) and **CrUX API** (real-user field Core Web Vitals). With `SEARCHLIGHT_PAGESPEED_API_KEY` it asks Google directly; without one it asks through `searchlight.ajmalaksar.com/api/speed`, which holds a key and keeps nothing. Nothing is measured on its own: only `page_speed`, `searchlight speed` and `searchlight audit` do it. `site_audit` and `diagnose_site` show the last measurement or say that there is none.
+Addresses "I haven't been watching page speed." Uses the **PageSpeed Insights API** (Lighthouse lab scores) and **CrUX API** (real-user field Core Web Vitals). With `SEARCHLIGHT_PAGESPEED_API_KEY` it asks Google directly; without one it asks through `searchlight.ajmalaksar.com/api/speed`, which holds a key and does not store the address. `site_audit`, `diagnose_site` and `client_report` test the front page when there is no test from this week; `page_speed`, `searchlight speed` and `searchlight audit` always do. `SEARCHLIGHT_NO_SPEED` leaves it out of site checks.
 
 - **`page_speed`** — `{ url, strategy?=mobile|desktop }`. Returns Lighthouse scores for speed, accessibility, best practices, SEO and AI agents, page weight, savings, failed checks with their places and the measurement before, plus CrUX field **LCP / INP / CLS** with pass/needs-work/poor verdicts. `src/lighthouse.ts` reads Google's answer and is the same file as on the website. Feeds `report.json.speed` and the SEO score.
 
@@ -381,7 +381,7 @@ Switching the working property must happen **through the MCP itself** — the us
 All tools return `content: [{ type: "text", text }]`. On error, same shape with `isError: true` and a message prefixed `Error:`. Data is compact, pre-aggregated JSON (§6.4). `siteUrl` accepts a property identifier **or** a registry alias, **or is omitted** to fall back to the session active site / persisted default (§11 resolution order). URL-prefix properties end with `/`; domain properties use `sc-domain:…`. GSC data lags ~2 days; default windows end "2 days ago."
 
 ### Diagnostics
-- **`auth_status`** — `{ authenticated, scope, writeEnabled, tokenPath, activeSite, defaultSite, pageSpeedKeySet, setupState, nextStep, hint }`. `setupState` ∈ `needs_oauth_client | needs_login | needs_pagespeed_key | ready` — drives the self-driving onboarding in §5.6.
+- **`auth_status`** — `{ authenticated, scope, writeEnabled, tokenPath, activeSite, defaultSite, pageSpeedKeySet, setupState, nextStep, hint }`. `setupState` ∈ `needs_oauth_client | needs_login | ready` — drives the self-driving onboarding in §5.6.
 - **`auth_login`** — no input. Runs the loopback login **in-conversation**: opens the browser, captures the token, persists it, returns success. Lets the user say "log me into Search Console" without touching a terminal.
 
 ### Sites & multi-site (§11)
@@ -541,7 +541,7 @@ npx -y @ajmalaksar/searchlight login
 6. **Audit correctness**: `audit_page` on a page with a missing meta/OG image reports it with a suggested edit; previews render.
 7. **Multi-site**: alias resolution, `set_default_site`, `account_overview` aggregates.
 8. **Read-only safety**: `submit_sitemap`/`delete_sitemap` absent unless `SEARCHLIGHT_ENABLE_WRITE`; no tool ever mutates the live site otherwise.
-9. **Error surface**: unauthenticated → "run `searchlight login`"; bad `siteUrl` → API error text; missing PSI key → "set `SEARCHLIGHT_PAGESPEED_API_KEY`".
+9. **Error surface**: unauthenticated → "run `searchlight login`"; bad `siteUrl` → API error text; a speed test that fails → the reason, and how to use a key of one's own.
 10. **stdout cleanliness**: only JSON-RPC on stdout in `serve` mode.
 11. **Dashboard**: `searchlight dashboard` serves and renders the report; switching sites re-renders.
 12. **Onboarding**: a fresh machine with no env vars reaches first data via `auth_login` (in-conversation, no terminal); `.mcpb` double-click installs in Claude Desktop; `auth_status.setupState` correctly reports each missing piece.

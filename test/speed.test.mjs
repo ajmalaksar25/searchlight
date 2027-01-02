@@ -51,10 +51,13 @@ test("without a key the test goes through the website, and with one straight to 
 test("names of private machines stay at home", async () => {
   google(() => Response.json(answer()));
   for (const address of ["http://localhost:3000/", "http://192.168.1.5/", "http://nas.local/", "https://printer.home.arpa/", "https://wiki.corp/", "https://wiki.internal./", "https://intranet/", "http://[::1]/", "https://me:secret@shop.example/", "file:///etc/hosts", "shop.example"]) await assert.rejects(pageSpeed(address), /public internet/, address);
-  for (const address of ["https://shop.example/?token=abc", "https://shop.example/cb?code=abc", "https://shop.example/?accessToken=abc"]) await assert.rejects(pageSpeed(address), (e) => /can be a secret/.test(e.message) && !e.message.includes("abc"), address);
+  for (const address of ["https://shop.example/?token=abc", "https://shop.example/cb?code=abc", "https://shop.example/?accessToken=abc", "https://shop.example/?login_code=abc", "https://shop.example/?oobCode=abc", "https://shop.example/?otp=abc", "https://shop.example/?X-Amz-Signature=abc"]) await assert.rejects(pageSpeed(address), (e) => /can be a secret/.test(e.message) && !e.message.includes("abc"), address);
+  assert.equal(asked.length, 0);
+  await pageSpeed("https://shop.example/?state=CA&secretary=x&country_code=in&author=y&postcode=z");
+  assert.equal(asked.length, 1);
   process.env.SEARCHLIGHT_PAGESPEED_API_KEY = "AIza-one\nAIza-two";
   await assert.rejects(pageSpeed("https://shop.example/"), (e) => /Copy it again/.test(e.message) && !e.message.includes("AIza"));
-  assert.equal(asked.length, 0);
+  assert.equal(asked.length, 1);
 });
 
 test("says why there is no measurement", async () => {
@@ -123,6 +126,14 @@ test("a site check measures the front page itself, once a week, and goes on when
   assert.equal(asked.length, 1, "doesn't wait for a broken service twice");
   google(() => Response.json(answer({ at: "https://login.elsewhere.example/" })));
   assert.match((await measureSite("sc-domain:away.example")).notMeasured, /login\.elsewhere\.example, which is not part/);
+  google(() => Response.json(answer({ at: "https://blog.two.example/" })));
+  assert.equal((await measureSite("sc-domain:two.example")).url, "https://blog.two.example/");
+  assert.match((await measureSite("host:two.example")).notMeasured, /not part of this site/);
+  google(() => Response.json(answer({ at: "not a URL" })));
+  assert.equal((await measureSite("sc-domain:odd.example")).url, "https://odd.example/");
+  google(() => Response.json(answer({ at: "https://moved.example/old" })));
+  await measureSite("https://moved.example/sub/");
+  assert.ok("notMeasured" in siteSpeed("https://moved.example/sub/", { "https://moved.example/sub/": { finalUrl: "https://moved.example/sub/new" } }), "the crawl found another front page since");
   process.env.SEARCHLIGHT_NO_SPEED = "1";
   assert.match((await measureSite("sc-domain:off.example")).notMeasured, /switched off/);
   delete process.env.SEARCHLIGHT_NO_SPEED;
@@ -131,7 +142,7 @@ test("a site check measures the front page itself, once a week, and goes on when
 
 test("a damaged file doesn't break a site check", async () => {
   const file = path.join(home, "speed.json");
-  for (const text of ["null", "{", '{"unrelated":{}}', '{"mobile https://shop.example/":[null,{"url":"x"}]}']) {
+  for (const text of ["null", "{", '{"unrelated":{}}', '{"mobile https://shop.example/":[null,{"url":"x"},{"url":"https://shop.example/","measuredAt":2026,"scores":{},"wouldHelp":[],"failedChecks":[],"notScored":[]},{"url":"https://shop.example/","measuredAt":"2027-01-01","scores":{},"wouldHelp":[],"failedChecks":[],"notScored":[],"warnings":"x"}]}']) {
     fs.writeFileSync(file, text);
     assert.ok("notMeasured" in siteAudit("sc-domain:shop.example").speed, text);
     google(() => Response.json(answer()));

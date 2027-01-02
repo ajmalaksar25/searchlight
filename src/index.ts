@@ -16,7 +16,7 @@ import { crawlSite } from "./crawl.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
 import { savePagespeedKey } from "./keys.js";
-import { homePage, measuredIn, pageSpeed, speedLines, viaOurSite } from "./speed.js";
+import { homePage, measuredIn, pageSpeed, speedLines, speedOff, viaOurSite } from "./speed.js";
 import { latestCrawl } from "./crawl.js";
 import { installSkill } from "./skill-install.js";
 import { clean, watchSite } from "./watch.js";
@@ -282,7 +282,7 @@ async function auditCmd(args: string[]): Promise<void> {
   await crawlSiteCmd(args);
   const rest = args.filter((a, i) => args[i - 1] !== "--max");
   auditSiteCmd(rest, true);
-  if (!args.includes("--no-speed")) {
+  if (!args.includes("--no-speed") && !speedOff()) {
     const siteUrl = resolveAlias(rest.find((a) => !a.startsWith("--"))!);
     await speedCmd(homePage(siteUrl, latestCrawl(siteUrl).records)).catch((e) => console.error(`  Not measured: ${e instanceof Error ? e.message : e}`));
   }

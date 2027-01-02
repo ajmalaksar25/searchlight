@@ -118,7 +118,13 @@ const OURS = "https://searchlight.ajmalaksar.com/api/speed";
 const WAIT_MS = 55_000; // Google takes 10 to 40 seconds, and apps give a tool about a minute
 
 const PRIVATE_NAMES = /\.(local|localhost|localdomain|internal|intranet|private|corp|home|lan|test|invalid|onion|arpa)$/;
-const SECRET = /token|secret|passw|jwt|signature|api[_-]?key|^(code|key|pwd|auth|sig|sid|session|session[_-]?id|state)$/i;
+const SECRET_WORD = /^(.*token|secret|passw(or)?d|pwd|jwt|signature|sig|otp|auth|credentials?|sid|session(id)?)$/;
+const SECRET_NAME = /^(code|key|.*(api|access|private)key|(log|sign)incode|(auth|oauth|oob|otp|reset|verify|verification|invite|access|confirm|confirmation|magic)(code|key|link))$/;
+/** Whether an address's parameter can hold a login or a key: "access_token" and "loginCode" can, "country_code" can't. */
+function secretName(name: string): boolean {
+  const words = name.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/);
+  return words.some((word) => SECRET_WORD.test(word)) || SECRET_NAME.test(words.join(""));
+}
 
 /** Google opens the page from outside, so it has to be on the public internet. This also keeps names of private machines at home. */
 function publicAddress(text: string): string {
@@ -127,7 +133,7 @@ function publicAddress(text: string): string {
   if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || !/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*$/.test(host) || PRIVATE_NAMES.test(host)) {
     throw new Error("Google can only measure a full address on the public internet, such as https://example.com/about.");
   }
-  const secret = [...url.searchParams.keys()].find((name) => SECRET.test(name));
+  const secret = [...url.searchParams.keys()].find(secretName);
   if (secret) throw new Error(`This address has "${secret}" in it, which can be a secret, so it was not sent to Google. Use the address without it.`);
   url.hash = "";
   return url.href;
@@ -168,6 +174,7 @@ export async function pageSpeed(address: string, strategy: "mobile" | "desktop" 
   const answer = await askGoogle(url, strategy);
   const data: any = answer;
   const speed = readSpeed(answer);
+  if (!URL.canParse(speed.url ?? "")) speed.url = undefined;
   const failure = answer.lighthouseResult?.runtimeError;
   if (failure?.code && failure.code !== "NO_ERROR") throw new Error(`Google could not measure this page: ${failure.message ?? failure.code}`);
   if (speed.times.main === undefined && !Object.keys(speed.scores).length) throw new Error("Google sent no measurement for this page. Try again in a few minutes.");
@@ -265,7 +272,9 @@ export const measuredIn = (r: SpeedResult): Measured => ({
 const KEEP = 5, KEEP_PAGES = 300;
 type Log = Record<string, Measured[]>; // by device and address, the newest last
 
-const whole = (m: Partial<Measured> | null) => !!m && URL.canParse(m.url ?? "") && !Number.isNaN(Date.parse(m.measuredAt ?? "")) && !!m.scores && [m.wouldHelp, m.failedChecks, m.notScored].every(Array.isArray);
+const texts = (list: unknown) => Array.isArray(list) && list.every((one) => typeof one === "string");
+const whole = (m: Partial<Measured> | null) => !!m && typeof m.url === "string" && URL.canParse(m.url) && typeof m.measuredAt === "string" && !Number.isNaN(Date.parse(m.measuredAt)) && typeof m.scores === "object" && !!m.scores &&
+  [m.wouldHelp, m.failedChecks, m.notScored, m.warnings ?? []].every(texts) && [m.mainContentMs, m.bytes, m.people?.main].every((n) => n === undefined || typeof n === "number");
 
 /** What is kept. Anything damaged is left out, so that it can't break a site check. */
 function readLog(): Log {
@@ -301,6 +310,9 @@ export function homePage(siteUrl: string, records: CrawlCache = {}): string {
 /** Whether page_speed goes through the Searchlight website. */
 export const viaOurSite = () => !pagespeedApiKey();
 
+/** The setting that leaves speed out of site checks. page_speed still works when it is asked for. */
+export const speedOff = () => !!env("NO_SPEED");
+
 export type SiteSpeed = (Measured & { note?: string }) | { notMeasured: string };
 const DAY = 86_400_000, OLD_DAYS = 30, FRESH_DAYS = 7, AGAIN_MS = 5 * 60_000;
 const age = (m: Measured) => Date.now() - Date.parse(m.measuredAt);
@@ -308,9 +320,8 @@ const age = (m: Measured) => Date.now() - Date.parse(m.measuredAt);
 /** The last measurement of a site's front page, on a phone if there is one. Nothing is measured here. */
 export function siteSpeed(siteUrl: string, records?: CrawlCache): SiteSpeed {
   const inSite = boundaryFor(siteUrl), home = homePage(siteUrl, records);
-  const page = (url: string) => cleanHost(url) + new URL(url).pathname + new URL(url).search;
-  const front = [home, plainHome(siteUrl)].map(page);
-  const last = Object.entries(readLog()).flatMap(([key, all]) => all.slice(-1).filter((m) => inSite(m.url) && [key.slice(key.indexOf(" ") + 1), m.url].some((url) => front.includes(page(url)))))
+  const page = (url: string) => new URL(url).protocol + cleanHost(url) + new URL(url).pathname + new URL(url).search;
+  const last = Object.entries(readLog()).flatMap(([key, all]) => all.slice(-1).filter((m) => inSite(m.url) && [key.slice(key.indexOf(" ") + 1), m.url].some((url) => page(url) === page(home))))
     .sort((a, b) => (a.strategy === b.strategy ? b.measuredAt.localeCompare(a.measuredAt) : a.strategy === "mobile" ? -1 : 1))[0];
   if (!last) return { notMeasured: `Speed, page weight and accessibility of the front page are not measured yet. Call page_speed with ${home}: it needs no key and takes about 20 seconds.` };
   return age(last) > OLD_DAYS * DAY ? { ...last, note: "This measurement is more than a month old. Call page_speed again before you rely on it." } : last;
@@ -322,8 +333,8 @@ const tried = new Map<string, { at: number; result: Promise<SiteSpeed> }>();
 export async function measureSite(siteUrl: string, records?: CrawlCache): Promise<SiteSpeed> {
   const known = siteSpeed(siteUrl, records), home = homePage(siteUrl, records);
   if ("measuredAt" in known && known.strategy === "mobile" && age(known) < FRESH_DAYS * DAY) return known;
-  if (env("NO_SPEED")) return "measuredAt" in known ? known : { notMeasured: "Speed tests are switched off in the settings (SEARCHLIGHT_NO_SPEED)." };
-  const last = tried.get(home);
+  if (speedOff()) return "measuredAt" in known ? known : { notMeasured: "Speed tests are switched off in the settings (SEARCHLIGHT_NO_SPEED)." };
+  const key = `${siteUrl} ${home}`, last = tried.get(key);
   if (last && Date.now() - last.at < AGAIN_MS) return last.result;
   const result = pageSpeed(home).then(measuredIn).then(
     (m): SiteSpeed => (boundaryFor(siteUrl)(m.url) ? m : { notMeasured: `The front page forwards to ${new URL(m.url).host}, which is not part of this site.` }),
@@ -332,7 +343,7 @@ export async function measureSite(siteUrl: string, records?: CrawlCache): Promis
       return "measuredAt" in known ? { ...known, note: `From an earlier day. A new test didn't work: ${why}` } : { notMeasured: why };
     },
   );
-  tried.set(home, { at: Date.now(), result });
+  tried.set(key, { at: Date.now(), result });
   return result;
 }
 
