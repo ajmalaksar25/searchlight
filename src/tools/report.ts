@@ -9,6 +9,8 @@ import { ok, fail } from "../util/result.js";
 import { CONFIG_DIR } from "../config.js";
 import { addWork, loadProfile, loadWork, removeWork, saveProfile } from "../clients.js";
 import { collectReport } from "../clientreport.js";
+import { latestCrawl } from "../crawl.js";
+import { measureSite } from "../speed.js";
 import { autoSummary, opening, renderReport } from "../reporthtml.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
 
@@ -138,7 +140,8 @@ export const register: ToolModule = (server, ctx) => {
     async ({ siteUrl, month, days, preview, summary, workDone, nextSteps, folder, replace }) => {
       try {
         const { siteUrl: resolved } = ctx.resolveSite(siteUrl);
-        const data = await collectReport(resolved, { month, days });
+        const [data, speed] = await Promise.all([collectReport(resolved, { month, days }), measureSite(resolved, latestCrawl(resolved).records)]);
+        data.speed = speed;
         const profile = loadProfile(resolved);
         const host = siteName(resolved);
         const ask = [
@@ -162,7 +165,7 @@ export const register: ToolModule = (server, ctx) => {
           open: pathToFileURL(file).href,
           tell: "Give the person the path, and that printing from the browser makes a PDF. Say what was not measured.",
           stillOpen: ask,
-          notMeasured: data.missing,
+          notMeasured: [...data.missing, ...("notMeasured" in speed ? [`The speed of the front page. ${speed.notMeasured}`] : [])],
           ...numbers,
         });
       } catch (e) {

@@ -38,7 +38,7 @@ export const PAGESPEED_STEPS = [
 ].join("\n");
 
 /** A key from the settings, unless what is there cannot be one: an option left empty can arrive as "false". */
-const envKey = (name: string) => [env(name)].find((v) => v && !/^(true|false|null|undefined)$/i.test(v));
+const envKey = (name: string) => [env(name)?.trim()].find((v) => v && !/^(true|false|null|undefined)$/i.test(v));
 
 /** PageSpeed Insights API key. */
 export function pagespeedApiKey(): string | undefined {

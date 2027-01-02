@@ -247,7 +247,7 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
 
   // --- the website itself ---
   const speedLine = (m: ReportData["speed"]) => !m || "notMeasured" in m || m.note || m.mainContentMs === undefined ? ""
-    : `<p class="key after">${esc(`On ${day(m.measuredAt, { day: "numeric", month: "long" })} Google opened ${new URL(m.url).pathname === "/" ? "the front page" : m.url} on a test ${m.strategy === "mobile" ? "phone" : "computer"}. The main part showed after ${seconds(m.mainContentMs)}. Google calls up to 2.5 seconds good.`)}</p>`;
+    : `<p class="key after">${esc(`On ${day(m.measuredAt, { day: "numeric", month: "long" })} Google opened the front page on a test ${m.strategy === "mobile" ? "phone" : "computer"}. The main part showed after ${seconds(m.mainContentMs)}. Google calls up to 2.5 seconds good.`)}</p>`;
   const h = data.health;
   if (!h) section("health", "The website itself", say("The website's pages were not checked for this report.") + speedLine(data.speed));
   else {

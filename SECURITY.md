@@ -48,7 +48,7 @@ you share, run `chmod 700 ~/.searchlight`. On Windows your user folder's own per
 | The website you name | An audit or a crawl | Ordinary page requests, without any sign-in |
 | Hosts of images on that website | A crawl | A request for the image |
 | Google PageSpeed Insights | You ask for a site check or for speed, with a PageSpeed key of your own | The page's address and your key |
-| `searchlight.ajmalaksar.com` | The same, without a key of your own | The page's address. It asks Google with our key. We count that a test was made, without the address |
+| `searchlight.ajmalaksar.com` | The same, without a key of your own. `SEARCHLIGHT_NO_SPEED=1` keeps it out of site checks | The page's address. It asks Google with our key. We count that a test was made, without the address |
 | Google's search suggestions | You ask for keyword ideas | The words you start from |
 | Google's Search Status page | A question that involves Google updates | Nothing about you or your site |
 | IndexNow (Bing and others) | You ask to submit pages | The addresses you submit |

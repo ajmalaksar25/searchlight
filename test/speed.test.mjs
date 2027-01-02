@@ -7,7 +7,7 @@ import { after, beforeEach, test } from "node:test";
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "searchlight-speed-"));
 process.env.SEARCHLIGHT_HOME = home;
 delete process.env.SEARCHLIGHT_PAGESPEED_API_KEY;
-const { homePage, measuredIn, pageSpeed, siteSpeed, speedLines } = await import("../dist/speed.js");
+const { homePage, measuredIn, measureSite, pageSpeed, siteSpeed, speedLines } = await import("../dist/speed.js");
 const { siteAudit } = await import("../dist/siteaudit.js");
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 
@@ -50,7 +50,10 @@ test("without a key the test goes through the website, and with one straight to 
 
 test("names of private machines stay at home", async () => {
   google(() => Response.json(answer()));
-  for (const address of ["http://localhost:3000/", "http://192.168.1.5/", "http://nas.local/", "https://intranet/", "http://[::1]/", "https://me:secret@shop.example/", "file:///etc/hosts", "shop.example"]) await assert.rejects(pageSpeed(address), /public internet/, address);
+  for (const address of ["http://localhost:3000/", "http://192.168.1.5/", "http://nas.local/", "https://printer.home.arpa/", "https://wiki.corp/", "https://wiki.internal./", "https://intranet/", "http://[::1]/", "https://me:secret@shop.example/", "file:///etc/hosts", "shop.example"]) await assert.rejects(pageSpeed(address), /public internet/, address);
+  for (const address of ["https://shop.example/?token=abc", "https://shop.example/cb?code=abc", "https://shop.example/?accessToken=abc"]) await assert.rejects(pageSpeed(address), (e) => /can be a secret/.test(e.message) && !e.message.includes("abc"), address);
+  process.env.SEARCHLIGHT_PAGESPEED_API_KEY = "AIza-one\nAIza-two";
+  await assert.rejects(pageSpeed("https://shop.example/"), (e) => /Copy it again/.test(e.message) && !e.message.includes("AIza"));
   assert.equal(asked.length, 0);
 });
 
@@ -64,8 +67,10 @@ test("says why there is no measurement", async () => {
   }
   google(() => { throw new TypeError("fetch failed"); });
   await assert.rejects(pageSpeed("https://shop.example/"), /Could not reach the speed test: fetch failed/);
-  google(() => Response.json({}));
-  await assert.rejects(pageSpeed("https://shop.example/"), /no measurement/);
+  for (const empty of [{}, { lighthouseResult: { audits: {} } }]) {
+    google(() => Response.json(empty));
+    await assert.rejects(pageSpeed("https://shop.example/"), /no measurement/);
+  }
   assert.equal(fs.existsSync(path.join(home, "speed.json")), false);
 });
 
@@ -94,6 +99,52 @@ test("keeps the last measurements, compares with the one before, and shows them 
 test("a measurement in words", () => {
   assert.equal(homePage("sc-domain:shop.example"), "https://shop.example/");
   assert.equal(homePage("host:shop.example", { "https://shop.example/": { finalUrl: "https://www.shop.example/en" } }), "https://www.shop.example/en");
-  const lines = speedLines({ measuredAt: "2027-01-02T10:00:00Z", url: "https://shop.example/", strategy: "mobile", scores: { speed: 99, seo: 90 }, mainContentMs: 1100, bytes: 842230, requests: 63, wouldHelp: [], failedChecks: ["No description"] });
-  assert.deepEqual(lines, ["https://shop.example/ on a phone, tested by Google on 2027-01-02", "Main content after 1.1 seconds (up to 2.5 is good), 842 KB in 63 files", "Scores out of 100: speed 99, search basics 90", "Google found nothing that would save a noticeable amount", "Failed checks: No description"]);
+  for (const out of ["https://login.example/", "https://shop.example/login?code=1"]) assert.equal(homePage("host:shop.example", { "https://shop.example/": { finalUrl: out } }), "https://shop.example/");
+  const lines = speedLines({ measuredAt: "2027-01-02T10:00:00Z", url: "https://shop.example/", strategy: "mobile", scores: { speed: 99, seo: 90 }, mainContentMs: 1100, bytes: 842230, requests: 63, wouldHelp: [], failedChecks: ["No description"], notScored: ["Use a strong HSTS policy"], people: { verdict: "FAST", whole: true, main: 1900 }, warnings: ["The page took long to load"] });
+  assert.deepEqual(lines, ["https://shop.example/ on a phone, tested by Google on 2027-01-02", "Main content after 1.1 seconds (up to 2.5 is good), 842 KB in 63 files", "Scores out of 100: speed 99, search basics 90", "Real visitors of the whole site: main content after 1.9 seconds or sooner for three in four", "Google found nothing that would save a noticeable amount", "Failed checks: No description", "Mentioned by Google without taking points off: Use a strong HSTS policy", "Google warns: The page took long to load"]);
+});
+
+test("a site check measures the front page itself, once a week, and goes on when it can't", async () => {
+  google(() => Response.json(answer({ at: "https://blog.fresh.example/x" })));
+  await pageSpeed("https://blog.fresh.example/x");
+  assert.ok("notMeasured" in siteSpeed("sc-domain:fresh.example"), "another page is not the front page");
+  google(() => Response.json(answer({ at: "https://fresh.example/en" })));
+  const [a, b] = await Promise.all([measureSite("sc-domain:fresh.example"), measureSite("sc-domain:fresh.example")]);
+  assert.deepEqual([a.url, b.url, asked.length], ["https://fresh.example/en", "https://fresh.example/en", 1]);
+  await measureSite("sc-domain:fresh.example");
+  assert.equal(asked.length, 1);
+  assert.equal(siteSpeed("sc-domain:fresh.example").notScored[0], "Use a strong HSTS policy");
+  google(() => Response.json(answer({ at: "https://fresh.example/fr" })));
+  assert.equal((await pageSpeed("https://fresh.example/")).before, undefined, "it led to another page than last time");
+
+  google(() => Response.json({ error: "google" }, { status: 503 }));
+  assert.match((await measureSite("sc-domain:down.example")).notMeasured, /not available right now/);
+  await measureSite("sc-domain:down.example");
+  assert.equal(asked.length, 1, "doesn't wait for a broken service twice");
+  google(() => Response.json(answer({ at: "https://login.elsewhere.example/" })));
+  assert.match((await measureSite("sc-domain:away.example")).notMeasured, /login\.elsewhere\.example, which is not part/);
+  process.env.SEARCHLIGHT_NO_SPEED = "1";
+  assert.match((await measureSite("sc-domain:off.example")).notMeasured, /switched off/);
+  delete process.env.SEARCHLIGHT_NO_SPEED;
+  assert.equal(asked.length, 1);
+});
+
+test("a damaged file doesn't break a site check", async () => {
+  const file = path.join(home, "speed.json");
+  for (const text of ["null", "{", '{"unrelated":{}}', '{"mobile https://shop.example/":[null,{"url":"x"}]}']) {
+    fs.writeFileSync(file, text);
+    assert.ok("notMeasured" in siteAudit("sc-domain:shop.example").speed, text);
+    google(() => Response.json(answer()));
+    assert.equal((await pageSpeed("https://shop.example/")).before, undefined);
+  }
+});
+
+test("numbers of the whole site are not told as this page's", async () => {
+  const people = (metrics) => ({ loadingExperience: { overall_category: "SLOW", origin_fallback: true, metrics } });
+  google(() => Response.json({ ...answer(), ...people({ LARGEST_CONTENTFUL_PAINT_MS: { percentile: 6000 }, INTERACTION_TO_NEXT_PAINT: { percentile: 600 } }) }));
+  const r = await pageSpeed("https://shop.example/");
+  assert.deepEqual(r.findings.map((f) => f.id), ["cwv:inp", "speed:checks"]);
+  assert.match(r.findings[0].title, /whole site, not of this page/);
+  google(() => Response.json({ ...answer({ main: 5500 }), loadingExperience: { overall_category: "FAST", metrics: { INTERACTION_TO_NEXT_PAINT: { percentile: 90 } } } }));
+  assert.match((await pageSpeed("https://shop.example/")).findings[0].title, /5\.5s, from a lab test/);
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ok, fail } from "../util/result.js";
-import { crawlSite } from "../crawl.js";
+import { crawlSite, latestCrawl } from "../crawl.js";
+import { measureSite } from "../speed.js";
 import { siteAudit, siteAuditRule, siteAuditCompare } from "../siteaudit.js";
 import { siteAuditReport } from "../report.js";
 import { siteUrlOptional, type ToolModule } from "./shared.js";
@@ -61,8 +62,9 @@ export const register: ToolModule = (server, ctx) => {
         "text, and the internal-link graph with ORPHAN detection. Findings are ranked by " +
         "severity then affected-page count ('fix these first'). Pass `rule` (a finding id) to get EVERY affected URL " +
         "of that one finding, with what to fix and the pages linking to it. After fixing, run crawl_site with " +
-        "reset: true and pass `compare: true` for fixed / new / still-open per rule. Read-only and instant — reads " +
-        "the local crawl cache.",
+        "reset: true and pass `compare: true` for fixed / new / still-open per rule. Read-only: reads the local crawl " +
+        "cache. `speed` is Google's test of the front page (speed, weight, accessibility, best practices). It is made here " +
+        "when there is none from this week, which takes about 20 seconds.",
       inputSchema: {
         siteUrl: siteUrlOptional,
         rule: z.string().optional().describe('A finding id from this audit, e.g. "status:4xx": list every affected URL.'),
@@ -76,6 +78,7 @@ export const register: ToolModule = (server, ctx) => {
         if (compare) return ok(siteAuditCompare(resolved, rule, offset));
         if (rule) return ok(siteAuditRule(resolved, rule, offset));
         const audit = siteAudit(resolved);
+        if (audit.crawledPages) audit.speed = await measureSite(resolved, latestCrawl(resolved).records);
         const first = audit.findings[0];
         return ok(
           first

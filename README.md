@@ -298,8 +298,9 @@ one site of a domain page by page, so its impressions can differ a little from t
 ## Local-first & private
 
 Searchlight runs as a **local** server. You sign in with your own Google account; the token is
-stored only on your device. There is no hosted backend and no data warehouse — each person runs
-their own. Read-only by default; write and provisioning scopes are opt-in, requested only when
+stored only on your device, and your numbers come straight from Google to you. One thing passes through our website: for a
+speed test without a key of your own, the page's address goes to Google through searchlight.ajmalaksar.com, which does not
+store it. Set `SEARCHLIGHT_NO_SPEED=1` to leave speed out of site checks. Read-only by default; write and provisioning scopes are opt-in, requested only when
 you start a setup action. Open source and MIT licensed. See the [Privacy Policy](https://searchlight.ajmalaksar.com/privacy).
 
 ---
@@ -311,6 +312,7 @@ Run `npm install -g @ajmalaksar/searchlight` once, or put `npx -y @ajmalaksar/se
 
 ```
 searchlight audit <site>     Check a live site now, without signing in
+searchlight speed <page>     Have Google test one page: speed, weight, accessibility, best practices
 searchlight watch <site>     Report only what is new since the last run (exit code 2: new problems)
 searchlight login [file]     Sign in with Google; for Analytics, pass your own client_secret JSON file once
 searchlight logout           Remove the stored token
@@ -323,7 +325,7 @@ searchlight serve            Start the MCP server over stdio (default)
 
 ## How did it go?
 
-Searchlight sends nothing back, so we only know what you tell us. If you checked a site, [tell us in a minute](https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml) where
+We can't see how your check went, so we only know what you tell us. If you checked a site, [tell us in a minute](https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml) where
 you got stuck and what was useful. Leave out addresses and numbers you want to keep private: the page is public.
 
 ## Develop

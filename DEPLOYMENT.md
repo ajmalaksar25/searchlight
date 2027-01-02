@@ -14,8 +14,8 @@ Codex, or any MCP client), plus running the CLI headless for scheduled jobs.
 - **Node.js ≥ 20.18.1** (declared in `engines`; `cheerio` and `open` need it).
 - **npm** (ships with Node) to install and build.
 - A **Google account** with access to the Search Console / Analytics properties you want to work on.
-- Optional: a **PageSpeed Insights API key** for the page-speed / Core Web Vitals tools. A source
-  checkout has no bundled key, so these tools need your own (see §6).
+- Optional: a **PageSpeed Insights API key** (see §6). Without one, speed tests go to Google through
+  searchlight.ajmalaksar.com.
 
 Runtime dependencies (installed for you by `npm install`):
 

@@ -273,6 +273,7 @@ async function speedCmd(url: string, strategy: "mobile" | "desktop" = "mobile"):
   for (const { title, whatToDo, places } of [...r.opportunities, ...r.failedChecks.map(({ title, fix, places }) => ({ title, whatToDo: fix, places }))]) {
     console.error(`   ${title}\n      Fix: ${whatToDo}${places.length ? `\n      Where: ${places.join("\n             ")}` : ""}`);
   }
+  for (const { title, notes } of r.notScored) console.error(`   ${title} (no points off)\n      ${notes.join("\n      ")}`);
   if (r.before) console.error(`  Before, on ${r.before.measuredAt.slice(0, 10)}: ${speedLines(r.before).slice(1, 3).join(". ")}`);
 }
 

@@ -45,7 +45,7 @@ export interface PageSpeedAnswer {
 
 /** The common ones in plain words. The others keep Google's. */
 const WORDS: Record<string, [title: string, fix: string]> = {
-  "image-delivery-insight": ["Lighter pictures", "Save them as WebP or AVIF, no larger than they’re shown."],
+  "image-delivery-insight": ["Lighter pictures", "Make them no larger than they’re shown, and save them as WebP or AVIF if they aren’t yet."],
   "unused-javascript": ["Less unused code", "Load a script only on the pages and at the moment that need it, and remove add-ons you no longer use."],
   "unused-css-rules": ["Less unused styling", "Leave out the style rules this page doesn’t use."],
   "legacy-javascript-insight": ["Less code for old browsers", "Build the scripts for current browsers. Extra code for very old ones is sent to everybody."],

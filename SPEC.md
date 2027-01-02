@@ -170,7 +170,8 @@ GSC OAuth (in order):
 3. Otherwise: a clear error naming the exact env vars.
 
 Other config:
-- `SEARCHLIGHT_PAGESPEED_API_KEY` — enables §10 tools; if absent, those tools return a clean "set this key" message.
+- `SEARCHLIGHT_PAGESPEED_API_KEY` — asks Google directly in §10; without it the address goes through searchlight.ajmalaksar.com.
+- `SEARCHLIGHT_NO_SPEED` — site checks leave Google's test of the front page out.
 - `SEARCHLIGHT_DEFAULT_SITE` — optional default/active property (see §11).
 - `SEARCHLIGHT_MCP_HOME` — override `~/.searchlight`.
 
