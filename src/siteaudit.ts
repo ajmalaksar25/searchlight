@@ -467,14 +467,14 @@ function analyzeCrawl(siteUrl: string, crawl: Crawl): { audit: SiteAudit; rules:
   add("warning", "content:script-only", scriptOnly, `We received ${n(scriptOnly, "without its text", "without their text")}`, SCRIPT_ONLY_WHY, SCRIPT_ONLY_FIX, judged);
 
   const noH1 = onPage.filter((r) => r.h1Count === 0 && !r.scriptOnly);
-  add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.", judged);
+  add("warning", "h1:missing", noH1, n(noH1, "has no H1 heading", "have no H1 heading"), "The H1 is the main on-page heading that tells users and Google what the page is about.", "Add a single, descriptive <h1> to each page.", judged.filter((r) => !r.scriptOnly));
   const manyH1 = onPage.filter((r) => (r.h1Count ?? 0) > 1);
   add("info", "h1:multiple", manyH1, n(manyH1, "has several H1 headings", "have several H1 headings"), "Google copes with several. But one clear main heading helps visitors, and screen readers, see what the page is about.", "If it is easy, keep one H1 per page and use H2 or H3 for the rest.", judged, { detail: (r) => ({ h1Count: r.h1Count }) });
   const noAlt = onPage.filter((r) => r.imagesNoAlt?.length);
   add("info", "img:alt", noAlt, n(noAlt, "has images without alt text", "have images without alt text"), "Alt text helps Google understand images and is needed for accessibility.", 'Describe each meaningful image in its alt attribute; use alt="" for decorative ones.', judged, { detail: (r) => ({ images: r.imagesNoAlt }) });
 
   const noShare = onPage.filter((r) => r.shareImage === null && !r.scriptOnly);
-  add("info", "social:image", noShare, n(noShare, "has no picture for link previews", "have no picture for link previews"), "Shared on WhatsApp, LinkedIn or Slack, the link shows only text, and fewer people open it.", "Add an og:image tag with a picture of about 1200 by 630 pixels. One picture for the whole site is a good start.", judged.filter((r) => r.shareImage !== undefined));
+  add("info", "social:image", noShare, n(noShare, "has no picture for link previews", "have no picture for link previews"), "Shared on WhatsApp, LinkedIn or Slack, the link shows only text, and fewer people open it.", "Add an og:image tag with a picture of about 1200 by 630 pixels. One picture for the whole site is a good start.", judged.filter((r) => r.shareImage !== undefined && !r.scriptOnly));
   const badShare = onPage.filter((r) => r.brokenShareImage);
   add("warning", "social:image-broken", badShare, n(badShare, "has a share image that does not load", "have a share image that does not load"), "The page names a picture for link previews, but its address gives an error, a web page or an empty file. Shared on LinkedIn, X or WhatsApp, the link shows no picture.", "Open the address in the og:image tag and make it return the image.", judged, { detail: (r) => ({ image: r.brokenShareImage }) });
   const heavy = onPage.filter((r) => r.heavyImages?.length);

@@ -27,7 +27,7 @@ export interface RuleChanges {
 const IMAGE_RULES: Record<string, { on: (r: CrawlRecord) => string[] | undefined; known: (crawl: Crawl, url: string) => boolean }> = {
   "social:image-broken": { on: (r) => r.images && (r.shareImage ? [r.shareImage] : []), known: ({ images }, url) => loadKnown(images?.[url]) },
   "img:heavy": { on: (r) => r.images, known: ({ images }, url) => weightKnown(images?.[url]) },
-  "links:dead": { on: (r) => r.externalLinks, known: ({ links }, url) => linkKnown(links?.[url]) },
+  "links:dead": { on: (r) => (r.moreLinks ? undefined : r.externalLinks), known: ({ links }, url) => linkKnown(links?.[url]) },
 };
 
 export const isHtml = (r: CrawlRecord): boolean => r.status === 200 && (r.contentType ?? "").includes("text/html");

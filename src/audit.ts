@@ -219,9 +219,9 @@ export function analyzeHtml(
   const hasViewport = $('meta[name="viewport"]').length > 0;
   const htmlLang = $("html").attr("lang") || null;
 
-  const og = (k: string) => $(`meta[property="og:${k}"]`).attr("content")?.trim() || null;
-  const openGraph = { title: og("title"), description: og("description"), image: og("image"), url: og("url"), type: og("type") };
-  const tw = (k: string) => $(`meta[name="twitter:${k}"]`).attr("content")?.trim() || null;
+  const og = (k: string) => $(`meta[property="og:${k}"], meta[name="og:${k}"]`).attr("content")?.trim() || null;
+  const openGraph = { title: og("title"), description: og("description"), image: og("image") ?? og("image:url"), url: og("url"), type: og("type") };
+  const tw = (k: string) => $(`meta[name="twitter:${k}"], meta[property="twitter:${k}"]`).attr("content")?.trim() || null;
   const twitter = { card: tw("card"), title: tw("title"), image: tw("image") };
 
   const jsonLdTypes: string[] = [];

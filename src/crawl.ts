@@ -1,3 +1,5 @@
+import dns from "node:dns/promises";
+import { BlockList } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readSiteJson, writeSiteJson } from "./cache.js";
 import { collectCandidates } from "./coverage.js";
@@ -55,7 +57,7 @@ export interface CrawlRecord {
   h1Count?: number;
   scriptOnly?: true; // the HTML came without the page's text
   imagesNoAlt?: string[];
-  shareImage?: string | null; // og:image
+  shareImage?: string | null; // og:image, or twitter:image
   images?: string[];
   tooLarge?: true; // over the size Google reads; only the start was parsed
   brokenShareImage?: { url: string; status: number };
@@ -72,6 +74,7 @@ export interface CrawlRecord {
   internalLinks: string[]; // normalized, same-site (crawl boundary), deduped
   externalLinkCount: number;
   externalLinks?: string[]; // those we can ask about; absent in crawls from before this check
+  moreLinks?: true; // it has more of them than we keep
   deadLinks?: { url: string; status: number }[]; // status 0: no site has this name
   depth: number;
   fetchedAt: string;
@@ -122,9 +125,9 @@ export type ImageAnswers = Record<string, ImageAnswer | null>;
 /** `noSite`: the name leads to no server at all. */
 type LinkAnswer = { status: number; noAnswer?: true; noSite?: true };
 export type LinkAnswers = Record<string, LinkAnswer | null>;
-/** Whether it is settled if a link is dead. Any answer but "gone" says that something is there, also a refusal. */
-export const linkKnown = (a?: LinkAnswer | null): boolean => !!a && !a.noAnswer;
 const isDead = (a: LinkAnswer) => !!a.noSite || a.status === 404 || a.status === 410;
+/** Whether it is settled if a link is dead. A refusal, a server error or a link we may not open leaves it open. */
+export const linkKnown = (a?: LinkAnswer | null): boolean => !!a && (isDead(a) || (a.status >= 200 && a.status < 300));
 /** Buttons to share the page itself: a new address on every page, and nothing to check. */
 const SHARE_BUTTON = /^https:\/\/((www|m)\.)?(facebook\.com\/(sharer|share\.php|dialog)|(twitter|x)\.com\/(intent|share)|linkedin\.com\/(share|cws)|pinterest\.[a-z.]+\/pin\/create|reddit\.com\/submit|wa\.me\/|api\.whatsapp\.com\/|t\.me\/share|news\.ycombinator\.com\/submitlink|threads\.(net|com)\/intent|bsky\.app\/intent)/i;
 
@@ -352,7 +355,7 @@ async function fetchFollowing(url: string, inSite: (u: string) => boolean, mayRe
   return { status: 0, finalUrl: current, chain, loop: false, contentType: null, xRobotsTag: null, body: "" };
 }
 
-// ---------- images ----------
+// ---------- images and links on other sites ----------
 
 /** Pictures often live on another host. Ask there too, but never on this computer or its network. */
 function publicHost(url: string): boolean {
@@ -360,6 +363,29 @@ function publicHost(url: string): boolean {
   const host = u.hostname.replace(/\.$/, "");
   // https only: a public name that points into the network then fails on its certificate.
   return u.protocol === "https:" && host.includes(".") && !/^[\d.]+$|^\[|\.(local|localhost|internal|lan|home|arpa)$/i.test(host);
+}
+
+const PRIVATE = new BlockList();
+for (const [net, bits] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) PRIVATE.addSubnet(net, bits, "ipv4");
+for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const) PRIVATE.addSubnet(net, bits, "ipv6");
+
+/** Whether a name leads to this computer or its network. One that cannot be looked up cannot be asked either. */
+async function leadsInside(host: string, signal: AbortSignal): Promise<boolean> {
+  const stopped = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  const found = await Promise.race([dns.lookup(host, { all: true }).catch(() => []), stopped]);
+  return found.some(({ address, family }) => PRIVATE.check(address, family === 6 ? "ipv6" : "ipv4"));
+}
+
+/** Whether a request failed because this very name led nowhere, and not one that a redirect on the way leads to. */
+function nameFailed(e: unknown, host: string): boolean {
+  const cause = e instanceof Error ? (e.cause as { code?: string; hostname?: string } | undefined) : undefined;
+  return cause?.code === "ENOTFOUND" && cause.hostname === host;
+}
+
+/** Whether the name servers say that there is no such name. Without a connection they say nothing, and then nobody knows. */
+async function noSuchName(host: string): Promise<boolean> {
+  const code = await new dns.Resolver({ timeout: 2000, tries: 2 }).resolve4(host).then(() => "", (e) => (e as { code?: string }).code);
+  return code === "ENOTFOUND";
 }
 
 /** What answers for an address, a few redirects on. Every address on the way must be allowed before it is asked. */
@@ -399,19 +425,32 @@ async function checkOutside(state: CrawlState, cache: CrawlCache, inSite: (u: st
     if (Object.keys(links).length < MAX_LINKS) links[url] = null;
     else more = true;
   }
+  const pageNote = `On a page with more than ${MAX_LINKS_KEPT} links to other sites, only the first ${MAX_LINKS_KEPT} were checked.`;
+  if (pages.some((r) => r.moreLinks) && !state.leftOut?.includes(pageNote)) (state.leftOut ??= []).push(pageNote);
   const linkNote = `Only the first ${MAX_LINKS} links to other sites were checked.`;
   if (more && !state.leftOut?.includes(linkNote)) (state.leftOut ??= []).push(linkNote);
 
-  const mayGo = (url: string) => inSite(url) || publicHost(url);
   const rules = new Map<string, Promise<void>>(); // one request for robots.txt, however many images wait for it
+  const hosts = new Map<string, Promise<boolean>>();
+  const outside = async (url: string) => {
+    if (inSite(url)) return true;
+    if (!publicHost(url)) return false;
+    const { hostname } = new URL(url);
+    if (!hosts.has(hostname)) hosts.set(hostname, leadsInside(hostname, requestSignal(budget)));
+    return !(await hosts.get(hostname));
+  };
+  /** The rules for us, or else those for everyone. No file means no rules; a server that fails to show it gets no visit. */
   const readRules = async (origin: string) => {
-    const res = await askFor(origin + "/robots.txt", mayGo, budget).catch(() => null);
-    const { text } = res?.status === 200 ? await readText(res, PAGE_LIMIT).catch(() => ({ text: "" })) : { text: "" };
-    const { disallow, allow } = parseRobots(text);
-    if (!budget?.aborted) state.robots[origin] = { disallow, allow };
+    let nobody = false; // a name without a server has no rules either, and the link itself is asked next
+    const res = await askFor(origin + "/robots.txt", outside, budget).catch((e) => { nobody = nameFailed(e, new URL(origin).hostname); return null; });
+    const text = nobody ? "" : res?.status === 200 ? await readText(res, PAGE_LIMIT).then((r) => r.text, () => null) : res && res.status < 500 && res.status !== 429 ? "" : null;
+    if (res?.status !== 200) await res?.body?.cancel();
+    const groups = parseRobotsGroups(text ?? "");
+    const mine = text === null ? { disallow: ["/"], allow: [], unknown: true as const } : groups.searchlight ?? groups["*"] ?? { disallow: [], allow: [] };
+    if (!budget?.aborted) state.robots[origin] = mine;
   };
   const allowed = async (url: string) => {
-    if (!mayGo(url)) return false;
+    if (!(await outside(url))) return false;
     const { origin } = new URL(url);
     if (!state.robots[origin]) {
       if (!rules.has(origin)) rules.set(origin, readRules(origin));
@@ -449,9 +488,8 @@ async function checkOutside(state: CrawlState, cache: CrawlCache, inSite: (u: st
       await res?.body?.cancel();
       return { status: res?.status ?? 0 };
     } catch (e) {
-      // A name that only one of the redirects on the way leads to is not this link's own.
-      const cause = e instanceof Error ? (e.cause as { code?: string; hostname?: string } | undefined) : undefined;
-      return cause?.code === "ENOTFOUND" && cause.hostname === new URL(url).hostname ? { status: 0, noSite: true } : { status: 0, noAnswer: true };
+      const { hostname } = new URL(url);
+      return nameFailed(e, hostname) && (await noSuchName(hostname)) ? { status: 0, noSite: true } : { status: 0, noAnswer: true };
     }
   };
 
@@ -535,7 +573,8 @@ function analyze(
     if (sig.scriptOnly) rec.scriptOnly = true;
     rec.imagesNoAlt = sig.imagesNoAlt;
     rec.images = sig.imageUrls;
-    rec.shareImage = sig.openGraph.image && normalize(sig.openGraph.image, fr.finalUrl);
+    const share = sig.openGraph.image ?? sig.twitter.image;
+    rec.shareImage = share && normalize(share, fr.finalUrl);
     if (sig.platform) rec.platform = sig.platform;
     rec.canonical = sig.canonical;
     rec.metaRobots = sig.metaRobots;
@@ -549,7 +588,9 @@ function analyze(
     rec.internalLinks = sig.links.filter(inSite);
     const outside = sig.links.filter((url) => !inSite(url));
     rec.externalLinkCount = outside.length;
-    rec.externalLinks = outside.filter((url) => publicHost(url) && !SHARE_BUTTON.test(url)).slice(0, MAX_LINKS_KEPT);
+    const toCheck = outside.filter((url) => publicHost(url) && !SHARE_BUTTON.test(url));
+    rec.externalLinks = toCheck.slice(0, MAX_LINKS_KEPT);
+    if (toCheck.length > MAX_LINKS_KEPT) rec.moreLinks = true;
   }
   return rec;
 }

@@ -244,7 +244,7 @@ export async function pageSpeed(address: string, strategy: "mobile" | "desktop" 
   }
   if (lab.cls != null && lab.cls >= VISIBLE_SHIFT && !findings.some((f) => f.id === "cwv:cls"))
     add("info", "speed:jump", `Part of the page moves while it loads (${lab.cls} in a lab test, and up to 0.1 is good)`,
-      "Google takes no points off for this, so the score can be 100 while visitors still see a jump." + what, MOVES_FIX);
+      (lab.cls > 0.1 ? "The numbers from real visitors are good, so it may only show on a slow phone or a first visit." : "Google takes few or no points off for this, so the score can be 100 while visitors still see a jump.") + what, MOVES_FIX);
   if (lab.performanceScore != null && lab.performanceScore < 50) {
     const top = opportunities.slice(0, 2).map(named).join("; ");
     add("warning", "speed:score", `Low performance score (${lab.performanceScore}/100 in lab)`,

@@ -176,6 +176,12 @@ test("a jump people can see is told even at a score of 100, with what moved", as
   assert.deepEqual(bad.findings.filter((f) => /cls|jump/.test(f.id)).map((f) => f.id), ["cwv:cls"]);
   assert.match(bad.findings.find((f) => f.id === "cwv:cls").why, /\(Web font loaded\)/);
 
+  const good = jump(0.35, [{ ...main, score: 0.35 }]);
+  good.loadingExperience = { overall_category: "FAST", metrics: { CUMULATIVE_LAYOUT_SHIFT_SCORE: { percentile: 3 } } };
+  google(() => Response.json(good));
+  const lab = (await pageSpeed("https://shop.example/")).findings.find((f) => f.id === "speed:jump");
+  assert.match(lab.why, /^The numbers from real visitors are good/);
+
   google(() => Response.json(jump(0.004, [{ ...main, score: 0.004 }])));
   const still = await pageSpeed("https://shop.example/");
   assert.ok(!still.findings.some((f) => /cls|jump/.test(f.id)));
