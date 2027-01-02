@@ -3,6 +3,7 @@ import { aiTotals } from "./aitraffic.js";
 import { AI_ASSISTANTS, matchProperty, noProperty, runReport } from "./ga.js";
 import { updateCaveat, type UpdateCaveat } from "./ranking.js";
 import { crawlStatus, loadCrawl } from "./crawl.js";
+import type { SiteSpeed } from "./speed.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteTrafficScope, type ExcludedHost } from "./traffic.js";
 import { brandTerms, isBrand, loadProfile, workDuring, type WorkEntry } from "./clients.js";
@@ -60,6 +61,7 @@ export interface ReportData {
   updates: UpdateCaveat;
   /** `tried` counts the addresses that did not open as well. */
   health: { done: boolean; pages: number; tried: number; known: number; crawledAt?: string; findings: Finding[]; total: number } | null;
+  speed?: SiteSpeed;
   missing: string[];
 }
 
@@ -267,6 +269,7 @@ export async function collectReport(
     health: audit.crawledPages
       ? { done: audit.done, pages: audit.metrics.htmlPages, tried: audit.crawledPages, crawledAt: crawlStatus(siteUrl).crawledAt, known: audit.metrics.knownUrls, findings: attention.slice(0, 5), total: attention.length }
       : null,
+    speed: audit.speed,
     missing,
   };
 }

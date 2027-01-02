@@ -77,7 +77,7 @@ const manifest = {
     pagespeed_key: {
       type: "string",
       title: "PageSpeed key (optional)",
-      description: "A free Google key for page speed checks.",
+      description: "Your own free Google key for page speed. Without it the page's address goes to Google through searchlight.ajmalaksar.com.",
       sensitive: true,
       required: false,
     },

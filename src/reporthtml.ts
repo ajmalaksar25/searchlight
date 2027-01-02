@@ -1,3 +1,4 @@
+import { seconds } from "./lighthouse.js";
 import { siteName } from "./util/web.js";
 import { isBrand, type ClientProfile } from "./clients.js";
 import { SMALL_CLICKS, SMALL_IMPRESSIONS, type Pair, type ReportData, type ReportRow, type Window } from "./clientreport.js";
@@ -245,8 +246,10 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
   } else section("seen", "How often you were seen", say("Google's search numbers were not available for this report."));
 
   // --- the website itself ---
+  const speedLine = (m: ReportData["speed"]) => !m || "notMeasured" in m || m.note || m.mainContentMs === undefined ? ""
+    : `<p class="key after">${esc(`On ${day(m.measuredAt, { day: "numeric", month: "long" })} Google opened ${new URL(m.url).pathname === "/" ? "the front page" : m.url} on a test ${m.strategy === "mobile" ? "phone" : "computer"}. The main part showed after ${seconds(m.mainContentMs)}. Google calls up to 2.5 seconds good.`)}</p>`;
   const h = data.health;
-  if (!h) section("health", "The website itself", say("The website's pages were not checked for this report."));
+  if (!h) section("health", "The website itself", say("The website's pages were not checked for this report.") + speedLine(data.speed));
   else {
     const when = h.crawledAt && Date.parse(h.crawledAt) ? `On ${day(h.crawledAt, { day: "numeric", month: "long" })} we` : "We";
     const read = !h.pages ? `${when} tried ${plural(h.tried, "address", "addresses")} and no page opened.`
@@ -255,7 +258,7 @@ export function renderReport(data: ReportData, profile: ClientProfile, text: Rep
       const [title, why] = CLIENT_WORDS[f.id] ?? [f.title, f.why];
       return `<li>${f.count ? `<b class="big">${n(f.count)}</b>` : ""}<p>${esc(title)}<small>${esc(why)}</small></p></li>`;
     });
-    section("health", "The website itself", say(`${read} ${items.length ? "This is what to put right." : "Nothing needs attention."}`) + (items.length ? `<ul class="figures">${items.join("")}</ul>` : ""));
+    section("health", "The website itself", say(`${read} ${items.length ? "This is what to put right." : "Nothing needs attention."}`) + (items.length ? `<ul class="figures">${items.join("")}</ul>` : "") + speedLine(data.speed));
   }
 
   // --- what comes next ---

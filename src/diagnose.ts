@@ -13,7 +13,7 @@ import { candidateHosts, hostOf, liveHost, probeSitemaps, siteTrafficScope, type
 import { sitesOn, type SiteShare } from "./util/web.js";
 import { blockedCrawlers } from "./aicrawlers.js";
 import { aiTotals } from "./aitraffic.js";
-import { pagespeedApiKey } from "./keys.js";
+import { siteSpeed, type SiteSpeed } from "./speed.js";
 
 /**
  * Turns raw GSC/coverage/live signals into a beginner-friendly health report:
@@ -43,6 +43,7 @@ export interface Diagnosis {
   headline: string;
   sites?: SiteShare[]; // when the inspected pages belong to more than one site on the domain
   scopeNote?: string;
+  speed: SiteSpeed; // the last page_speed of the front page; not part of the grade
   metrics: {
     indexed: number;
     notIndexed: number;
@@ -455,17 +456,6 @@ export async function examineSite(siteUrl: string): Promise<Examined> {
     });
   }
 
-  // --- page speed setup ---
-  if (!pagespeedApiKey()) {
-    findings.push({
-      id: "setup:pagespeed",
-      severity: "info",
-      title: "Page-speed checks not enabled",
-      why: "Speed affects ranking and user experience, but no PageSpeed key is configured.",
-      whatToDo: "Set a PageSpeed Insights API key to enable speed/Core Web Vitals checks.",
-    });
-  }
-
   // --- score + triage ---
   // Grade actionable findings. Google's coverage is a separate outcome, especially on a new site.
   const critical = findings.filter((f) => f.severity === "critical");
@@ -497,6 +487,7 @@ export async function examineSite(siteUrl: string): Promise<Examined> {
     grade,
     headline,
     ...sitesOn(siteUrl, Object.keys(cov)),
+    speed: siteSpeed(siteUrl, crawl.records),
     metrics: {
       indexed: totals.indexed,
       notIndexed: totals.notIndexed,

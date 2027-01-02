@@ -410,13 +410,6 @@ export function setupState(): { state: SetupState; nextStep: string } {
       nextStep: "Sign in: run `searchlight login`, or ask me to log you in (auth_login).",
     };
   }
-  if (!pageSpeedKeySet()) {
-    return {
-      state: "ready",
-      nextStep:
-        "Ready. Optional: a free Google key adds page speed (run `searchlight pagespeed-key <key>`; page_speed has the steps).",
-    };
-  }
   return { state: "ready", nextStep: "All set." };
 }
 

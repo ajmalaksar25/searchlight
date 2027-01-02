@@ -16,6 +16,8 @@ import { crawlSite } from "./crawl.js";
 import { siteAudit } from "./siteaudit.js";
 import { siteAuditReport } from "./report.js";
 import { savePagespeedKey } from "./keys.js";
+import { homePage, measuredIn, pageSpeed, speedLines, viaOurSite } from "./speed.js";
+import { latestCrawl } from "./crawl.js";
 import { installSkill } from "./skill-install.js";
 import { clean, watchSite } from "./watch.js";
 
@@ -24,13 +26,16 @@ const USAGE = `searchlight - autonomous technical SEO + analytics (MCP server)
 Usage:
   searchlight audit <site>     Check a live site now, no sign-in: audit example.com [--max N]
                              audit host:example.com leaves out its other subdomains
+                             Google also tests the front page. --no-speed leaves that out
+  searchlight speed <page>     Have Google test one page: speed, weight, accessibility, best
+                             practices. speed https://example.com/about [--desktop]
   searchlight watch <site>     Report new problems since the last watch [--max N] [--json]
                              Exit 0 quiet, 2 new problems, 3 Google checks incomplete or history lost, 1 failed
   searchlight login [file]     Sign in with Google (opens a browser). For Analytics too, pass
                              your own client_secret JSON file once (see: setup)
   searchlight logout           Remove the stored token
   searchlight status           Show authentication + onboarding status
-  searchlight pagespeed-key <key>  Save a free Google key for page speed checks
+  searchlight pagespeed-key <key>  Use your own free Google key for that
   searchlight setup            Guided first-run: what to set up next
   searchlight sites            Manage the property registry:
                              sites list
@@ -260,17 +265,33 @@ function auditSiteCmd(args: string[], fixes = false): void {
   }
 }
 
+/** Google's test of one page. What the audit also says in one line is told here with the places to fix. */
+async function speedCmd(url: string, strategy: "mobile" | "desktop" = "mobile"): Promise<void> {
+  console.error(`\nGoogle is testing ${url} on a ${strategy === "mobile" ? "phone" : "computer"}. That takes about 20 seconds.${viaOurSite() ? "\n  (The address goes to Google through searchlight.ajmalaksar.com, which does not store it.)" : ""}`);
+  const r = await pageSpeed(url, strategy);
+  for (const line of speedLines(measuredIn(r))) console.error(`  ${line}`);
+  for (const { title, whatToDo, places } of [...r.opportunities, ...r.failedChecks.map(({ title, fix, places }) => ({ title, whatToDo: fix, places }))]) {
+    console.error(`   ${title}\n      Fix: ${whatToDo}${places.length ? `\n      Where: ${places.join("\n             ")}` : ""}`);
+  }
+  if (r.before) console.error(`  Before, on ${r.before.measuredAt.slice(0, 10)}: ${speedLines(r.before).slice(1, 3).join(". ")}`);
+}
+
 /** The first thing a new user can run: crawl and audit in one go, without a Google account. */
 async function auditCmd(args: string[]): Promise<void> {
   await crawlSiteCmd(args);
-  auditSiteCmd(args.filter((a, i) => args[i - 1] !== "--max"), true);
+  const rest = args.filter((a, i) => args[i - 1] !== "--max");
+  auditSiteCmd(rest, true);
+  if (!args.includes("--no-speed")) {
+    const siteUrl = resolveAlias(rest.find((a) => !a.startsWith("--"))!);
+    await speedCmd(homePage(siteUrl, latestCrawl(siteUrl).records)).catch((e) => console.error(`  Not measured: ${e instanceof Error ? e.message : e}`));
+  }
   if (!hasToken()) {
     console.error(
-      "\nNot checked here: page speed, and what Google knows (searches, indexing, AI answers). " +
+      "\nNot checked here: what Google knows (searches, indexing, AI answers). " +
         "To add Google's numbers, ask your assistant to connect your Google data, or run: npx -y @ajmalaksar/searchlight login"
     );
   }
-  console.error("\nHow did it go? Searchlight sends nothing back, so tell us: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml");
+  console.error("\nHow did it go? We can't see it from here, so tell us: https://github.com/ajmalaksar25/searchlight/issues/new?template=how-did-it-go.yml");
 }
 
 /**
@@ -315,6 +336,12 @@ async function main(): Promise<void> {
       savePagespeedKey(argv[1]);
       console.error("Saved. Restart your AI app to use it.");
       break;
+    case "speed": {
+      const page = argv.slice(1).find((a) => !a.startsWith("--"));
+      if (!page) throw new Error("Usage: searchlight speed <page> [--desktop]");
+      await speedCmd(/^https?:\/\//i.test(page) ? page : `https://${page}`, argv.includes("--desktop") ? "desktop" : "mobile");
+      break;
+    }
     case "logout":
       logout();
       console.error("Logged out. Token removed.");

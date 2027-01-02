@@ -18,7 +18,7 @@
       "environmentVariables": [
         {
           "name": "SEARCHLIGHT_PAGESPEED_API_KEY",
-          "description": "Google API key for the page speed tools. Optional.",
+          "description": "Your own Google API key for page speed. Optional: without it the test goes through searchlight.ajmalaksar.com.",
           "isRequired": false,
           "isSecret": true
         },

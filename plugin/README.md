@@ -25,10 +25,11 @@ Nothing, by default. To let it submit sitemaps, verify a site or create an Analy
 
 ## Privacy
 
-Searchlight runs on your computer and has no server of its own. It asks Google for your numbers with your own sign-in,
+Searchlight runs on your computer. It asks Google for your numbers with your own sign-in,
 and keeps that sign-in, its crawls and your client notes in a folder on your computer until you delete them. It also opens
-the pages of the website you ask it to check. If you use them, keyword ideas and page speed go to Google, and new
-addresses go to IndexNow. What Claude reads to answer you is handled by Anthropic. The full
+the pages of the website you ask it to check. If you use them, keyword ideas go to Google and new
+addresses to IndexNow. For a speed test the page's address goes to Google, through our website when you have no Google
+key of your own. We keep none of it. What Claude reads to answer you is handled by Anthropic. The full
 [privacy policy](https://searchlight.ajmalaksar.com/privacy) says who to contact.
 
 ## Help

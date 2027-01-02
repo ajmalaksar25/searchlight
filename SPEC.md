@@ -329,9 +329,9 @@ Results cache to `audits/<hash>.json` and feed `report.json.pageIssues`.
 
 ## 10. Page speed (PageSpeed Insights + CrUX)
 
-Addresses "I haven't been watching page speed." Uses the **PageSpeed Insights API** (Lighthouse lab scores) and **CrUX API** (real-user field Core Web Vitals). Needs `SEARCHLIGHT_PAGESPEED_API_KEY`; degrades cleanly without it.
+Addresses "I haven't been watching page speed." Uses the **PageSpeed Insights API** (Lighthouse lab scores) and **CrUX API** (real-user field Core Web Vitals). With `SEARCHLIGHT_PAGESPEED_API_KEY` it asks Google directly; without one it asks through `searchlight.ajmalaksar.com/api/speed`, which holds a key and keeps nothing. Nothing is measured on its own: only `page_speed`, `searchlight speed` and `searchlight audit` do it. `site_audit` and `diagnose_site` show the last measurement or say that there is none.
 
-- **`page_speed`** — `{ url, strategy?=mobile|desktop }`. Returns Lighthouse performance score + lab metrics, plus CrUX field **LCP / INP / CLS** with pass/needs-work/poor verdicts. Feeds `report.json.speed` and the SEO score.
+- **`page_speed`** — `{ url, strategy?=mobile|desktop }`. Returns Lighthouse scores for speed, accessibility, best practices, SEO and AI agents, page weight, savings, failed checks with their places and the measurement before, plus CrUX field **LCP / INP / CLS** with pass/needs-work/poor verdicts. `src/lighthouse.ts` reads Google's answer and is the same file as on the website. Feeds `report.json.speed` and the SEO score.
 
 ---
 

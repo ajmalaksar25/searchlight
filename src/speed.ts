@@ -1,15 +1,23 @@
-import { PAGESPEED_STEPS, pagespeedApiKey } from "./keys.js";
+import fs from "node:fs";
+import { SPEED_PATH, writeJson } from "./config.js";
+import type { CrawlCache } from "./crawl.js";
 import type { Severity, Finding } from "./diagnose.js";
+import { PAGESPEED_STEPS, pagespeedApiKey } from "./keys.js";
+import { CATEGORIES, FIELDS, type Failed, type PageSpeedAnswer, readSpeed, saving, seconds, size, type Speed } from "./lighthouse.js";
+import { boundaryFor, cleanHost, siteName } from "./util/web.js";
 
 /**
- * Page speed via the PageSpeed Insights API, which bundles both Lighthouse lab
- * scores and CrUX real-user field data (LCP / INP / CLS). Real-user field data
- * is preferred when available; otherwise we report the lab estimate. See SPEC §10.
+ * Google's own test of a page, from the PageSpeed Insights API: one visit with Lighthouse (speed, accessibility, best
+ * practices, search basics, use by AI agents) and what real Chrome visitors got (LCP / INP / CLS), which counts more when
+ * there is any. See SPEC §10.
  */
 export interface SpeedResult {
   url: string;
+  finalUrl?: string; // when it redirected
   strategy: "mobile" | "desktop";
   fetchedAt: string;
+  /** Google's scores out of 100. They are no promise of a place in the results. */
+  scores: Speed["scores"];
   lab: {
     performanceScore: number | null; // 0-100
     lcpMs: number | null;
@@ -25,10 +33,34 @@ export interface SpeedResult {
     lcpMs: number | null;
     inpMs: number | null;
     cls: number | null;
+    wholeSite?: true; // Google has too few visits to this page and gave those of the whole site
   };
-  /** Top Lighthouse opportunities with estimated savings (biggest wins first). */
-  opportunities: { id: string; title: string; savingsMs: number }[];
+  /** Everything the page made the phone download. */
+  weight?: Speed["weight"];
+  /** What would make it lighter or quicker, with Google's estimates, the largest first. */
+  opportunities: { id: string; title: string; /** In words, with what comes sooner. Empty without an estimate. */ saves: string; savingsMs?: number; savingsBytes?: number; whatToDo: string; places: string[] }[];
+  /** Checks outside speed that it failed. */
+  failedChecks: Failed[];
+  /** What Google mentions without a score, such as security headers. */
+  notScored: Speed["unscored"];
+  warnings?: string[];
   findings: Finding[];
+  /** The measurement before this one, to see whether a change helped. */
+  before?: Measured;
+  note: string;
+}
+
+/** What is kept of one measurement. */
+export interface Measured {
+  measuredAt: string;
+  url: string;
+  strategy: "mobile" | "desktop";
+  scores: Speed["scores"];
+  mainContentMs?: number;
+  bytes?: number;
+  requests?: number;
+  wouldHelp: string[];
+  failedChecks: string[];
 }
 
 interface CruxMetric {
@@ -77,24 +109,56 @@ function lcpAdvice(phases: Record<string, number>, lcpMs: number | null, redirec
   return advice.join(" ") || null;
 }
 
-export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "mobile"): Promise<SpeedResult> {
-  const key = pagespeedApiKey();
-  if (!key) throw new Error(PAGESPEED_STEPS);
-  const endpoint =
-    `https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=${strategy}` +
-    `&category=performance&url=${encodeURIComponent(url)}&key=${key}`;
-  const res = await fetch(endpoint);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    let said = body.slice(0, 200);
-    try {
-      said = JSON.parse(body).error.message;
-    } catch {
-      /* not Google's JSON error */
-    }
-    throw new Error(`Google could not measure this page (PageSpeed API ${res.status}): ${said}`);
+const OURS = "https://searchlight.ajmalaksar.com/api/speed";
+const WAIT_MS = 80_000; // Google takes 10 to 40 seconds
+
+/** Google opens the page from outside, so it has to be on the public internet. This also keeps names of private machines at home. */
+function publicAddress(text: string): string {
+  const url = URL.canParse(text) ? new URL(text) : null;
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || !/^[a-z0-9-]+(\.[a-z0-9-]+)*\.(?!local$|localhost$|internal$|home$|lan$|test$|invalid$|onion$)[a-z][a-z0-9-]*\.?$/.test(url.hostname)) {
+    throw new Error("Google can only measure a full address on the public internet, such as https://example.com/about.");
   }
-  const data: any = await res.json();
+  url.hash = "";
+  return url.href;
+}
+
+/** With the user's own key straight from Google. Without one, through the Searchlight website, which has a key and does not store the address. */
+async function askGoogle(url: string, strategy: "mobile" | "desktop"): Promise<PageSpeedAnswer> {
+  const key = pagespeedApiKey(), signal = AbortSignal.timeout(WAIT_MS);
+  let res: Response;
+  try {
+    if (key) {
+      const query = new URLSearchParams({ url, strategy: strategy.toUpperCase(), fields: FIELDS });
+      for (const category of CATEGORIES) query.append("category", category);
+      res = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${query}`, { headers: { "X-Goog-Api-Key": key }, signal });
+    } else {
+      res = await fetch(OURS, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, strategy }), signal });
+    }
+    if (res.ok) return (await res.json()) as PageSpeedAnswer;
+  } catch (e) {
+    throw new Error(signal.aborted ? "Google took too long to measure this page. Try again in a few minutes." : `Could not reach ${key ? "Google" : "the speed test"}: ${e instanceof Error ? e.message : e}`, { cause: e });
+  }
+  const body = await res.text().catch(() => "");
+  let said = body.slice(0, 200);
+  try {
+    const { error, reason } = JSON.parse(body);
+    said = reason ?? error?.message ?? String(error);
+  } catch {
+    /* not a JSON error */
+  }
+  if (key || res.status === 422) throw new Error(`Google could not measure this page (${res.status}): ${said}`);
+  if (res.status === 400) throw new Error("Google can only measure a full address on the public internet, such as https://example.com/about.");
+  throw new Error(`${res.status === 429 ? "That is more speed tests than the shared key allows in a minute. Wait a minute and try again." : "The shared speed test is not available right now. Try again later."} To be independent of it, use a key of your own.\n${PAGESPEED_STEPS}`);
+}
+
+export async function pageSpeed(address: string, strategy: "mobile" | "desktop" = "mobile"): Promise<SpeedResult> {
+  const url = publicAddress(address);
+  const answer = await askGoogle(url, strategy);
+  const data: any = answer;
+  const speed = readSpeed(answer);
+  const failure = answer.lighthouseResult?.runtimeError;
+  if (failure?.code && failure.code !== "NO_ERROR") throw new Error(`Google could not measure this page: ${failure.message ?? failure.code}`);
+  if (!answer.lighthouseResult?.audits) throw new Error("Google sent no measurement for this page. Try again in a few minutes.");
 
   const audits = data.lighthouseResult?.audits ?? {};
   const num = (id: string): number | null => {
@@ -122,30 +186,23 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
   const lateText =
     lcpElement && !("resourceLoadDuration" in phases) && lab.lcpMs != null && lab.fcpMs != null && lab.lcpMs > lab.fcpMs * 1.5;
 
-  // Lighthouse "opportunities" (audits with estimated ms savings), biggest first.
-  const opportunities: { id: string; title: string; savingsMs: number }[] = [];
-  for (const [id, a] of Object.entries<any>(audits)) {
-    const savings = a?.details?.overallSavingsMs;
-    // A check that passed can still name savings: what it took above its target. 0.9 is where Lighthouse calls it passed.
-    if (typeof savings === "number" && savings >= 50 && !(a.score >= 0.9)) {
-      opportunities.push({ id, title: a.title ?? id, savingsMs: Math.round(savings) });
-    }
-  }
-  opportunities.sort((x, y) => y.savingsMs - x.savingsMs);
-  const topOpps = opportunities.slice(0, 8);
+  const opportunities: SpeedResult["opportunities"] = speed.improve.map(({ id, title, fix, ms, until, bytes, places }) => ({
+    id, title, saves: saving({ ms, until, bytes }), ...(ms && { savingsMs: ms }), ...(bytes && { savingsBytes: bytes }), whatToDo: fix, places,
+  }));
 
   const le = data.loadingExperience?.metrics ?? {};
   const lcp = (le.LARGEST_CONTENTFUL_PAINT_MS as CruxMetric)?.percentile ?? null;
   const inp = (le.INTERACTION_TO_NEXT_PAINT as CruxMetric)?.percentile ?? null;
   const clsRaw = (le.CUMULATIVE_LAYOUT_SHIFT_SCORE as CruxMetric)?.percentile ?? null;
   const cls = clsRaw == null ? null : clsRaw / 100; // CrUX reports CLS×100
-  const hasData = Boolean(data.loadingExperience?.metrics);
+  const hasData = Boolean(speed.people);
   const field = {
     hasData,
     overall: data.loadingExperience?.overall_category ?? null,
     lcpMs: lcp,
     inpMs: inp,
     cls,
+    ...(speed.people?.whole && { wholeSite: true as const }),
   };
 
   // --- findings: prefer real-user field data, fall back to lab ---
@@ -182,11 +239,91 @@ export async function pageSpeed(url: string, strategy: "mobile" | "desktop" = "m
         "Set explicit width/height on images and reserve space for ads/embeds.");
   }
   if (lab.performanceScore != null && lab.performanceScore < 50) {
-    const top = topOpps.slice(0, 2).map((o) => `${o.title} (~${(o.savingsMs / 1000).toFixed(1)}s)`).join("; ");
+    const top = opportunities.slice(0, 2).map(named).join("; ");
     add("warning", "speed:score", `Low performance score (${lab.performanceScore}/100 in lab)`,
       "Overall the page is slow to load in testing, which hurts both conversions and ranking.",
       top ? `Biggest wins: ${top}.` : "Work through the PageSpeed Insights opportunities for this URL.");
   }
 
-  return { url, strategy, fetchedAt: new Date().toISOString(), lab, lcpElement, field, opportunities: topOpps, findings };
+  if (speed.failed.length) {
+    const matters = speed.failed.some((f) => f.group === "seo" || f.group === "accessibility");
+    add(matters ? "warning" : "info", "speed:checks", `${speed.failed.length} of Google's other checks failed: ${speed.failed.slice(0, 4).map((f) => f.title).join("; ")}`,
+      "The same test looks at accessibility, best practices, search basics and use by AI agents. These are about how well people and programs can use the page.",
+      "Work through failedChecks: each has what to do and where on the page it is.");
+  }
+
+  const result: SpeedResult = {
+    url, ...(speed.url && speed.url !== url && { finalUrl: speed.url }), strategy, fetchedAt: new Date().toISOString(), scores: speed.scores, lab, lcpElement, field,
+    weight: speed.weight, opportunities, failedChecks: speed.failed, notScored: speed.unscored, ...(speed.warnings.length && { warnings: speed.warnings }), findings,
+    note: "One test differs a little from the next, so don't call a small change an improvement. Savings are Google's estimates. Leave small ones alone when the page is fast already, and don't promise a better place in Google for a higher score." +
+      (hasData ? "" : " There are no numbers from real visitors: Google publishes them only for pages that enough people open in Chrome."),
+  };
+  result.before = remember(url, measuredIn(result));
+  return result;
+}
+
+const named = ({ title, saves }: SpeedResult["opportunities"][number]) => `${title}${saves && ` (about ${saves})`}`;
+
+export const measuredIn = (r: SpeedResult): Measured => ({
+  measuredAt: r.fetchedAt, url: r.finalUrl ?? r.url, strategy: r.strategy, scores: r.scores, mainContentMs: r.lab.lcpMs ?? undefined, bytes: r.weight?.bytes, requests: r.weight?.requests,
+  wouldHelp: r.opportunities.slice(0, 5).map(named), failedChecks: r.failedChecks.map((f) => f.title),
+});
+
+const KEEP = 5, KEEP_PAGES = 300;
+type Log = Record<string, Measured[]>; // by device and address, the newest last
+
+function readLog(): Log {
+  try {
+    return JSON.parse(fs.readFileSync(SPEED_PATH, "utf8")) as Log;
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps a measurement, and returns the one before it. */
+function remember(url: string, measured: Measured): Measured | undefined {
+  const log = readLog(), key = `${measured.strategy} ${url}`, earlier = log[key] ?? [];
+  delete log[key]; // the page measured last goes to the end
+  const pages = Object.entries({ ...log, [key]: [...earlier, measured].slice(-KEEP) }).slice(-KEEP_PAGES);
+  try {
+    writeJson(SPEED_PATH, Object.fromEntries(pages));
+  } catch {
+    /* the measurement is still good when it can't be kept */
+  }
+  return earlier.at(-1);
+}
+
+/** A site's front page: where it ended in the crawl, or else its plain address. */
+export function homePage(siteUrl: string, records: CrawlCache = {}): string {
+  const home = /^https?:/i.test(siteUrl) ? siteUrl : `https://${siteName(siteUrl)}/`;
+  return records[home]?.finalUrl || home;
+}
+
+/** Whether page_speed goes through the Searchlight website. */
+export const viaOurSite = () => !pagespeedApiKey();
+
+export type SiteSpeed = (Measured & { note?: string }) | { notMeasured: string };
+const OLD_DAYS = 30;
+
+/** The last measurement of a site's front page, or of the page nearest to it. Nothing is measured here. */
+export function siteSpeed(siteUrl: string, records?: CrawlCache): SiteSpeed {
+  const inSite = boundaryFor(siteUrl), home = homePage(siteUrl, records);
+  const depth = (m: Measured) => (cleanHost(m.url) === cleanHost(home) ? 0 : 10_000) + new URL(m.url).pathname.length;
+  const last = Object.values(readLog()).flatMap((all) => all.slice(-1)).filter((m) => inSite(m.url))
+    .sort((a, b) => depth(a) - depth(b) || (a.strategy === b.strategy ? b.measuredAt.localeCompare(a.measuredAt) : a.strategy === "mobile" ? -1 : 1))[0];
+  if (!last) return { notMeasured: `Speed, page weight and accessibility are not measured yet. Call page_speed with ${home}: it is part of a site check, needs no key and takes about 20 seconds.` };
+  return Date.now() - Date.parse(last.measuredAt) > OLD_DAYS * 86_400_000 ? { ...last, note: "This measurement is more than a month old. Call page_speed again before you rely on it." } : last;
+}
+
+/** A measurement in a few lines, for the terminal and the Markdown report. */
+export function speedLines(m: Measured): string[] {
+  const { speed, accessibility, bestPractices, seo, aiAgents } = m.scores;
+  const scores = Object.entries({ speed, accessibility, "best practices": bestPractices, "search basics": seo, "AI agents": aiAgents }).filter(([, score]) => score !== undefined).map(([name, score]) => `${name} ${score}`);
+  return [
+    `${m.url} on a ${m.strategy === "mobile" ? "phone" : "computer"}, tested by Google on ${m.measuredAt.slice(0, 10)}`,
+    m.mainContentMs === undefined ? "" : `Main content after ${seconds(m.mainContentMs)} (up to 2.5 is good)${m.bytes ? `, ${size(m.bytes)} in ${m.requests} files` : ""}`,
+    scores.length ? `Scores out of 100: ${scores.join(", ")}` : "",
+    m.wouldHelp.length ? `Would help: ${m.wouldHelp.join("; ")}` : "Google found nothing that would save a noticeable amount",
+    m.failedChecks.length ? `Failed checks: ${m.failedChecks.join("; ")}` : "",
+  ].filter(Boolean);
 }

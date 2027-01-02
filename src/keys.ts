@@ -29,13 +29,12 @@ export function savePagespeedKey(key: string): void {
   writeJson(KEYS_PATH, { ...readKeys(KEYS_PATH), pagespeedApiKey: key }, 0o600);
 }
 
-/** Google gives no page speed results without a key, but the key is free and takes no Google sign-in. */
+/** Without a key of the user's own, page speed goes through the Searchlight website. With one it goes straight to Google. */
 export const PAGESPEED_STEPS = [
-  "Google needs a free key to measure page speed (about 2 minutes, no card):",
+  "A free Google key of your own takes about 2 minutes and no card:",
   "1. Open https://developers.google.com/speed/docs/insights/v5/get-started and press \"Get a Key\".",
   "2. Copy the key into Searchlight's settings in Claude Desktop (PageSpeed key), or run `searchlight pagespeed-key <key>`.",
   "3. Restart the app, then ask again.",
-  "Until then, https://pagespeed.web.dev measures one page at a time in the browser, without a key.",
 ].join("\n");
 
 /** A key from the settings, unless what is there cannot be one: an option left empty can arrive as "false". */

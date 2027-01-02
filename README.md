@@ -26,7 +26,7 @@ your site, tells you in plain English what to fix, and writes the monthly report
 **Nothing installed yet?** Paste one address into the [page check](https://searchlight.ajmalaksar.com/page-check). It tells
 you whether something on that page keeps Google away.
 
-- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, and nothing sent to us.
+- **Runs on your computer.** Your data goes from Google to you. No account with us, no subscription, and your numbers are never sent to us.
 - **Says what to do on your platform.** Exact menu steps for WordPress (also with Yoast or Rank Math), Shopify, Wix,
   Squarespace, Webflow, Ghost, HubSpot and Framer, or a fix in the code if your agent can edit it.
 - **Remembers each client.** Their name, what counts as a result for them, and the work you did.
@@ -218,7 +218,7 @@ browse every tool there, see its quality score and test it in the [MCP Inspector
 |---|---|
 | Your sites | `list_sites`, `use_site`, `get_active_site`, `set_default_site`, `account_overview` (all sites, what moved) |
 | Clients | `client_report`, `client_profile`, `work_log` |
-| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed` (free key), `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
+| The site itself, no sign-in | `crawl_site`, `site_audit`, `export_report`, `audit_page`, `page_speed`, `keyword_ideas`, `google_updates`, `watch_site` (more with a sign-in) |
 | Google Search | `query_search_analytics`, `find_opportunities`, `compare_periods`, `ai_visibility`, `fading_pages`, `diagnose_site`, `inspect_url`, `coverage_report`, `refresh_coverage`, `list_sitemaps`, `gsc_deep_link` |
 | Google Analytics | `ga_report` (presets `traffic`, `top_pages`, `ai_assistants`; `host` for one site of a shared property), `ga_list_properties`, `ga_measurement_id`. A property is matched by its web address. One that covers only a folder, such as `example.com/shop/`, is never taken for the whole site: you choose it |
 | Before and after | `change_result`, `snapshot_baseline`, `list_snapshots`, `progress_report` |
